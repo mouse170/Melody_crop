@@ -1,0 +1,233 @@
+package com.musiccrop.medley.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.musiccrop.medley.data.local.VideoProjectEntity
+import com.musiccrop.medley.ui.MainViewModel
+import com.musiccrop.medley.ui.components.formatMs
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProjectListScreen(
+    viewModel: MainViewModel,
+    onOpenProject: (Long) -> Unit
+) {
+    val projects by viewModel.projects.collectAsState()
+    val hasCookies by viewModel.hasCookies.collectAsState()
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+
+    val cookiePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.importCookies(uri)
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("MedleyCrop 影片音軌替換") },
+                actions = {
+                    IconButton(onClick = { showSettingsDialog = true }) {
+                        Icon(Icons.Default.Settings, contentDescription = "引擎與 Cookies 設定")
+                    }
+                }
+            )
+        },
+        floatingActionButton = {
+            FloatingActionButton(onClick = { showCreateDialog = true }) {
+                Icon(Icons.Default.Add, contentDescription = "新增換音專案")
+            }
+        }
+    ) { padding ->
+        if (projects.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "尚無影片換音專案",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "建立專案並選擇手機拍攝影片，匯入已知歌曲的 YouTube／Instagram 連結，系統將自動辨識時間點並替換為高音質原曲。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(projects, key = { it.id }) { project ->
+                    VideoProjectCard(
+                        project = project,
+                        onClick = { onOpenProject(project.id) },
+                        onDelete = { viewModel.deleteProject(project) }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showCreateDialog) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateDialog = false },
+            title = { Text("建立影片換音專案") },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("專案名稱") },
+                    placeholder = { Text("例如：練舞影片換原曲") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showCreateDialog = false
+                        viewModel.createProject(name) { id -> onOpenProject(id) }
+                    }
+                ) {
+                    Text("建立")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSettingsDialog = false },
+            title = { Text("下載引擎與 IG Cookies 設定") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "若 YouTube 或 Instagram 解析失敗，可一鍵更新內建 yt-dlp 核心；若遇到需登入的 IG Reels，請匯入 Netscape 格式 cookies.txt。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = { viewModel.updateYtDlp() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("檢查並更新 yt-dlp 核心")
+                    }
+                    OutlinedButton(
+                        onClick = { cookiePicker.launch(arrayOf("text/plain", "*/*")) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (hasCookies) "已載入 cookies.txt（點擊替換）" else "匯入 cookies.txt")
+                    }
+                    if (hasCookies) {
+                        TextButton(
+                            onClick = { viewModel.clearCookies() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("清除已儲存的 cookies.txt", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSettingsDialog = false }) { Text("關閉") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun VideoProjectCard(
+    project: VideoProjectEntity,
+    onClick: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = project.name, style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.height(4.dp))
+                val subtitle = if (!project.videoDisplayName.isNullOrBlank()) {
+                    "影片：${project.videoDisplayName} (${formatMs(project.videoDurationMs)})"
+                } else {
+                    "尚未選擇拍攝影片"
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = onDelete) {
+                Icon(
+                    Icons.Default.Delete,
+                    contentDescription = "刪除專案",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}

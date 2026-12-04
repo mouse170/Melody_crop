@@ -1,0 +1,378 @@
+package com.musiccrop.medley.ui
+
+import android.app.Application
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.workDataOf
+import com.musiccrop.medley.MedleyApplication
+import com.musiccrop.medley.data.local.MatchedSegmentEntity
+import com.musiccrop.medley.data.local.ReferenceTrackEntity
+import com.musiccrop.medley.data.local.VideoProjectEntity
+import com.musiccrop.medley.domain.model.MatchStatus
+import com.musiccrop.medley.worker.ReferenceTrackDownloadWorker
+import com.musiccrop.medley.worker.VideoAudioMatchWorker
+import com.musiccrop.medley.worker.VideoExportWorker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+data class UiBannerState(
+    val message: String? = null,
+    val isError: Boolean = false
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as MedleyApplication
+    private val repo = app.repository
+    private val workManager = WorkManager.getInstance(application)
+    val exoPlayer: ExoPlayer = ExoPlayer.Builder(application).build()
+
+    val projects: StateFlow<List<VideoProjectEntity>> = repo.observeAllProjects()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _pendingSharedUrl = MutableStateFlow<String?>(null)
+    val pendingSharedUrl: StateFlow<String?> = _pendingSharedUrl.asStateFlow()
+
+    private val _banner = MutableStateFlow(UiBannerState())
+    val banner: StateFlow<UiBannerState> = _banner.asStateFlow()
+
+    private val _isRendering = MutableStateFlow(false)
+    val isRendering: StateFlow<Boolean> = _isRendering.asStateFlow()
+
+    private val _previewVideoPath = MutableStateFlow<String?>(null)
+    val previewVideoPath: StateFlow<String?> = _previewVideoPath.asStateFlow()
+
+    private val _lastExportedPath = MutableStateFlow<String?>(null)
+    val lastExportedPath: StateFlow<String?> = _lastExportedPath.asStateFlow()
+
+    private val _hasCookies = MutableStateFlow(app.downloadManager.hasCookies())
+    val hasCookies: StateFlow<Boolean> = _hasCookies.asStateFlow()
+
+    fun observeProject(projectId: Long): Flow<VideoProjectEntity?> = repo.observeProject(projectId)
+    fun observeTracks(projectId: Long): Flow<List<ReferenceTrackEntity>> = repo.observeTracks(projectId)
+    fun observeSegments(projectId: Long): Flow<List<MatchedSegmentEntity>> = repo.observeSegments(projectId)
+
+    fun onIncomingSharedText(rawText: String?) {
+        if (!rawText.isNullOrBlank()) _pendingSharedUrl.value = rawText
+    }
+
+    fun dismissPendingSharedUrl() {
+        _pendingSharedUrl.value = null
+    }
+
+    fun clearBanner() {
+        _banner.value = UiBannerState()
+    }
+
+    fun createProject(name: String, onCreated: (Long) -> Unit = {}) {
+        viewModelScope.launch {
+            val id = repo.createProject(name)
+            onCreated(id)
+        }
+    }
+
+    fun deleteProject(project: VideoProjectEntity) {
+        viewModelScope.launch {
+            project.videoFilePath?.let { path -> runCatching { File(path).delete() } }
+            repo.deleteProject(project)
+        }
+    }
+
+    fun importLocalVideo(projectId: Long, sourceUri: Uri) {
+        viewModelScope.launch {
+            _banner.value = UiBannerState("正在匯入拍攝影片...")
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val videosDir = File(app.filesDir, "videos").apply { mkdirs() }
+                    val targetFile = File(videosDir, "project_${projectId}.mp4")
+                    val displayName = resolveDisplayName(sourceUri) ?: "recorded_video.mp4"
+
+                    app.contentResolver.openInputStream(sourceUri)?.use { input ->
+                        targetFile.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                    } ?: error("無法讀取所選影片檔案")
+
+                    val durationMs = readDurationMs(targetFile.absolutePath)
+                    Triple(targetFile.absolutePath, displayName, durationMs)
+                }
+            }
+
+            if (result.isSuccess) {
+                val (path, displayName, durationMs) = result.getOrThrow()
+                val project = repo.getProject(projectId) ?: return@launch
+                repo.updateProject(
+                    project.copy(
+                        videoFilePath = path,
+                        videoDisplayName = displayName,
+                        videoDurationMs = durationMs,
+                        matchStatus = MatchStatus.IDLE,
+                        matchError = null
+                    )
+                )
+                loadVideoIntoPlayer(path, autoPlay = false)
+                _banner.value = UiBannerState("已匯入影片：$displayName")
+            } else {
+                _banner.value = UiBannerState(
+                    "影片匯入失敗：${result.exceptionOrNull()?.message}",
+                    isError = true
+                )
+            }
+        }
+    }
+
+    fun addReferenceUrlAndDownload(projectId: Long, rawUrl: String) {
+        viewModelScope.launch {
+            val trackId = repo.addReferenceUrl(projectId, rawUrl)
+            enqueueDownloadWorker(trackId)
+            _banner.value = UiBannerState("已加入歌曲下載佇列")
+        }
+    }
+
+    fun retryTrackDownload(trackId: Long) {
+        enqueueDownloadWorker(trackId)
+        _banner.value = UiBannerState("已重新開始下載音源")
+    }
+
+    fun deleteTrack(track: ReferenceTrackEntity) {
+        viewModelScope.launch {
+            track.localAudioPath?.let { path ->
+                runCatching { File(path).parentFile?.deleteRecursively() }
+            }
+            repo.deleteTrack(track)
+        }
+    }
+
+    fun runAudioMatch(projectId: Long, onMatched: () -> Unit = {}) {
+        val req = OneTimeWorkRequestBuilder<VideoAudioMatchWorker>()
+            .setInputData(workDataOf(VideoAudioMatchWorker.KEY_PROJECT_ID to projectId))
+            .build()
+        workManager.enqueue(req)
+        _banner.value = UiBannerState("開始聲紋辨識與對齊...")
+
+        viewModelScope.launch {
+            workManager.getWorkInfoByIdFlow(req.id).collect { info ->
+                if (info == null) return@collect
+                when (info.state) {
+                    WorkInfo.State.SUCCEEDED -> {
+                        val count = info.outputData.getInt(VideoAudioMatchWorker.KEY_MATCH_COUNT, 0)
+                        _banner.value = UiBannerState("辨識完成，共對齊 $count 個歌曲區段")
+                        onMatched()
+                    }
+                    WorkInfo.State.FAILED -> {
+                        val err = info.outputData.getString(VideoAudioMatchWorker.KEY_ERROR) ?: "聲紋辨識失敗"
+                        _banner.value = UiBannerState(err, isError = true)
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    fun updateMixSettings(
+        project: VideoProjectEntity,
+        ambientRatio: Float,
+        keepOriginalOnUnmatched: Boolean
+    ) {
+        viewModelScope.launch {
+            repo.updateProject(
+                project.copy(
+                    ambientRetentionRatio = ambientRatio.coerceIn(0f, 0.5f),
+                    keepOriginalOnUnmatched = keepOriginalOnUnmatched
+                )
+            )
+        }
+    }
+
+    fun nudgeSegmentOffset(segment: MatchedSegmentEntity, deltaMs: Long) {
+        viewModelScope.launch {
+            repo.updateSegment(segment.copy(fineOffsetMs = segment.fineOffsetMs + deltaMs))
+        }
+    }
+
+    fun resetSegmentOffset(segment: MatchedSegmentEntity) {
+        viewModelScope.launch {
+            repo.updateSegment(segment.copy(fineOffsetMs = 0L))
+        }
+    }
+
+    fun toggleSegmentEnabled(segment: MatchedSegmentEntity, enabled: Boolean) {
+        viewModelScope.launch {
+            repo.updateSegment(segment.copy(enabled = enabled))
+        }
+    }
+
+    /**
+     * Adjusts segment boundaries on the video timeline while shifting songStartMs by the exact
+     * same start delta so musical synchronization stays locked.
+     */
+    fun updateSegmentVideoRange(
+        segment: MatchedSegmentEntity,
+        newVideoStartMs: Long,
+        newVideoEndMs: Long
+    ) {
+        viewModelScope.launch {
+            val deltaStart = newVideoStartMs - segment.videoStartMs
+            val shiftedSongStart = (segment.songStartMs + deltaStart).coerceAtLeast(0L)
+            repo.updateSegment(
+                segment.copy(
+                    videoStartMs = newVideoStartMs,
+                    videoEndMs = newVideoEndMs,
+                    songStartMs = shiftedSongStart
+                )
+            )
+        }
+    }
+
+    fun renderPreviewVideo(projectId: Long) {
+        enqueueExportWorker(projectId, isPreview = true) { path, _ ->
+            _previewVideoPath.value = path
+            loadVideoIntoPlayer(path, autoPlay = true)
+            _banner.value = UiBannerState("預覽影片合成完成，已開始播放")
+        }
+    }
+
+    fun exportVideoToGallery(projectId: Long) {
+        enqueueExportWorker(projectId, isPreview = false) { path, galleryUri ->
+            _lastExportedPath.value = path
+            val msg = if (galleryUri.isNotBlank()) {
+                "無損畫質換音影片已匯出至系統相簿（Movies/MedleyCrop）"
+            } else {
+                "影片已匯出：${File(path).name}"
+            }
+            _banner.value = UiBannerState(msg)
+        }
+    }
+
+    fun loadVideoIntoPlayer(filePath: String, autoPlay: Boolean = false) {
+        val file = File(filePath)
+        if (!file.exists()) return
+        exoPlayer.stop()
+        exoPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = autoPlay
+    }
+
+    fun pausePlayer() {
+        exoPlayer.pause()
+    }
+
+    fun updateYtDlp() {
+        viewModelScope.launch {
+            _banner.value = UiBannerState("正在檢查並更新 yt-dlp...")
+            val res = app.downloadManager.updateYtDlp()
+            _banner.value = if (res.isSuccess) {
+                UiBannerState(res.getOrThrow())
+            } else {
+                UiBannerState("更新失敗：${res.exceptionOrNull()?.message}", isError = true)
+            }
+        }
+    }
+
+    fun importCookies(uri: Uri) {
+        viewModelScope.launch {
+            val res = app.downloadManager.importCookies(uri)
+            _hasCookies.value = app.downloadManager.hasCookies()
+            _banner.value = if (res.isSuccess) {
+                UiBannerState("已匯入 cookies.txt")
+            } else {
+                UiBannerState("匯入失敗：${res.exceptionOrNull()?.message}", isError = true)
+            }
+        }
+    }
+
+    fun clearCookies() {
+        viewModelScope.launch {
+            app.downloadManager.clearCookies()
+            _hasCookies.value = false
+            _banner.value = UiBannerState("已清除 cookies.txt")
+        }
+    }
+
+    private fun enqueueDownloadWorker(trackId: Long) {
+        val req = OneTimeWorkRequestBuilder<ReferenceTrackDownloadWorker>()
+            .setInputData(workDataOf(ReferenceTrackDownloadWorker.KEY_TRACK_ID to trackId))
+            .build()
+        workManager.enqueue(req)
+    }
+
+    private fun enqueueExportWorker(
+        projectId: Long,
+        isPreview: Boolean,
+        onSuccess: (outputPath: String, galleryUri: String) -> Unit
+    ) {
+        _isRendering.value = true
+        val req = OneTimeWorkRequestBuilder<VideoExportWorker>()
+            .setInputData(
+                workDataOf(
+                    VideoExportWorker.KEY_PROJECT_ID to projectId,
+                    VideoExportWorker.KEY_IS_PREVIEW to isPreview
+                )
+            )
+            .build()
+        workManager.enqueue(req)
+
+        viewModelScope.launch {
+            workManager.getWorkInfoByIdFlow(req.id).collect { info ->
+                if (info == null) return@collect
+                when (info.state) {
+                    WorkInfo.State.SUCCEEDED -> {
+                        _isRendering.value = false
+                        val outPath = info.outputData.getString(VideoExportWorker.KEY_OUTPUT_PATH).orEmpty()
+                        val galleryUri = info.outputData.getString(VideoExportWorker.KEY_GALLERY_URI).orEmpty()
+                        if (outPath.isNotBlank()) onSuccess(outPath, galleryUri)
+                    }
+                    WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> {
+                        _isRendering.value = false
+                        val err = info.outputData.getString(VideoExportWorker.KEY_ERROR) ?: "影片合成失敗"
+                        _banner.value = UiBannerState(err, isError = true)
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) return cursor.getString(idx)
+            }
+        }
+        return null
+    }
+
+    private fun readDurationMs(path: String): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(path)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Throwable) {
+            0L
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        exoPlayer.release()
+    }
+}

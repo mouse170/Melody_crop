@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!--
+        Safe zone for Adaptive Icons (Samsung Galaxy S25 One UI Squircle / Android 17):
+        Strictly contained within [24..84] x [24..84] inside the 66dp central safe circle.
+        Motif: A cinema video camera silhouette built directly from scissors + musical note:
+          - Scissors' two circular handles form the dual film reels on top
+          - Rounded video camera body houses a glowing beamed eighth-note (♫)
+          - Open crossed scissors blades on the right form the camera lens / video cone
+    -->
+
+    <!-- Top dual film reels = Scissors finger loops (even-odd hollow rings) -->
+    <path
+        android:fillType="evenOdd"
+        android:pathData="M37,37 m-7.2,0 a7.2,7.2 0,1 1,14.4 0 a7.2,7.2 0,1 1,-14.4 0 M37,37 m-3.2,0 a3.2,3.2 0,1 1,6.4 0 a3.2,3.2 0,1 1,-6.4 0 M53,37 m-7.2,0 a7.2,7.2 0,1 1,14.4 0 a7.2,7.2 0,1 1,-14.4 0 M53,37 m-3.2,0 a3.2,3.2 0,1 1,6.4 0 a3.2,3.2 0,1 1,-6.4 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="62"
+                android:endY="46"
+                android:startX="28"
+                android:startY="28"
+                android:type="linear">
+                <item android:color="#FF94A3B8" android:offset="0.0" />
+                <item android:color="#FF64748B" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Open crossed scissors blades on the right forming the video camera lens cone -->
+    <path
+        android:pathData="M61,57.5 L81,45.5 L81,50.5 L64,60.5 Z M61,60.5 L81,72.5 L81,67.5 L64,57.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="82"
+                android:endY="72"
+                android:startX="60"
+                android:startY="45"
+                android:type="linear">
+                <item android:color="#FF38BDF8" android:offset="0.0" />
+                <item android:color="#FF4ADE80" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Pivot screw connecting scissors blades to video body -->
+    <path
+        android:fillColor="#FF0B1015"
+        android:pathData="M67.5,59 m-1.5,0 a1.5,1.5 0,1 1,3.0 0 a1.5,1.5 0,1 1,-3.0 0" />
+
+    <!-- Main video body (rounded dark metallic chassis) -->
+    <path
+        android:pathData="M31,46 L59,46 A5,5 0,0 1,64 51 L64,69 A5,5 0,0 1,59 74 L31,74 A5,5 0,0 1,26 69 L26,51 A5,5 0,0 1,31 46 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="64"
+                android:endY="74"
+                android:startX="26"
+                android:startY="46"
+                android:type="linear">
+                <item android:color="#FF253241" android:offset="0.0" />
+                <item android:color="#FF18222C" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle rim stroke around the video body -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M31,46 L59,46 A5,5 0,0 1,64 51 L64,69 A5,5 0,0 1,59 74 L31,74 A5,5 0,0 1,26 69 L26,51 A5,5 0,0 1,31 46 Z"
+        android:strokeColor="#6694A3B8"
+        android:strokeWidth="1.4" />
+
+    <!-- Luminous beamed eighth note (♫) centered inside the video body -->
+    <path
+        android:pathData="M41.5,52 L55.5,49.5 L55.5,64.2 A3.6,3.0 0,1 1,52.8 61.5 L52.8,53.5 L44.2,55.0 L44.2,66.2 A3.6,3.0 0,1 1,41.5 63.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="58"
+                android:endY="70"
+                android:startX="36"
+                android:startY="49"
+                android:type="linear">
+                <item android:color="#FF4ADE80" android:offset="0.0" />
+                <item android:color="#FF38BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
