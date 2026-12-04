@@ -89,15 +89,25 @@ object FfmpegVideoDubBuilder {
             )
         }
 
-        // 2. Each matched clean song segment: trim -> fade in/out -> adelay to videoStartMs
+        // 2. Each matched clean song segment: trim -> smooth crossfade overlap -> adelay to videoStartMs
         val mixInputs = mutableListOf("[orig]")
+        val halfFadeMs = (project.boundaryFadeMs.coerceIn(50L, 1500L)) / 2L
         activeSegments.forEachIndexed { idx, (seg, _) ->
             val inputIdx = idx + 1
-            val segDurSec = ((seg.videoEndMs - seg.videoStartMs) / 1000.0).coerceAtLeast(0.1)
-            val songStartSec = (seg.effectiveSongStartMs / 1000.0).coerceAtLeast(0.0)
+            val hasAdjacentPrev = idx > 0 && (seg.videoStartMs - activeSegments[idx - 1].first.videoEndMs) <= 50L
+            val hasAdjacentNext = idx < activeSegments.lastIndex && (activeSegments[idx + 1].first.videoStartMs - seg.videoEndMs) <= 50L
+
+            // Overlap adjacent boundaries by halfFadeMs so crossfades stay seamless with no volume dip
+            val leadPadMs = if (hasAdjacentPrev) minOf(halfFadeMs, seg.videoStartMs, seg.effectiveSongStartMs) else 0L
+            val tailPadMs = if (hasAdjacentNext) halfFadeMs else 0L
+
+            val effectiveVideoStartMs = (seg.videoStartMs - leadPadMs).coerceAtLeast(0L)
+            val effectiveSongStartMs = (seg.effectiveSongStartMs - leadPadMs).coerceAtLeast(0L)
+            val segDurSec = (((seg.videoEndMs - seg.videoStartMs) + leadPadMs + tailPadMs) / 1000.0).coerceAtLeast(0.1)
+            val songStartSec = (effectiveSongStartMs / 1000.0).coerceAtLeast(0.0)
             val actualFade = minOf(fadeSec, segDurSec / 3.0)
             val fadeOutStart = (segDurSec - actualFade).coerceAtLeast(0.0)
-            val delayMs = seg.videoStartMs.coerceAtLeast(0L)
+            val delayMs = effectiveVideoStartMs
 
             val segLabel = "[seg$idx]"
             filterParts.add(

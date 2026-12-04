@@ -38,8 +38,7 @@ class AudioFingerprintMatcher(
     private val hopSize: Int = 256,
     private val minHashVotesPerWindow: Int = 8,
     private val minConfidence: Float = 0.50f,
-    private val minSegmentDurationMs: Long = 2_500L,
-    private val maxGapToBridgeMs: Long = 1_500L
+    private val minSegmentDurationMs: Long = 2_500L
 ) {
     private val window = Fft.hannWindow(fftSize)
 
@@ -412,12 +411,11 @@ class AudioFingerprintMatcher(
             }
         }
 
-        // 4. Resolve slight overlaps or small transition gaps (<= maxGapToBridgeMs) between consecutive songs
+        // 4. First resolve any slight overlaps between consecutive segments cleanly at midpoint
         for (i in 1 until results.size) {
             val prev = results[i - 1]
             val curr = results[i]
-            val gap = curr.videoStartMs - prev.videoEndMs
-            if (gap < 0L) {
+            if (curr.videoStartMs < prev.videoEndMs) {
                 val mid = (prev.videoEndMs + curr.videoStartMs) / 2L
                 val delta = mid - curr.videoStartMs
                 results[i - 1] = prev.copy(videoEndMs = mid)
@@ -425,20 +423,111 @@ class AudioFingerprintMatcher(
                     videoStartMs = mid,
                     songStartMs = (curr.songStartMs + delta).coerceAtLeast(0L)
                 )
-            } else if (gap in 1L..maxGapToBridgeMs) {
-                val mid = (prev.videoEndMs + curr.videoStartMs) / 2L
-                val extendCurrBack = curr.videoStartMs - mid
-                if (curr.songStartMs >= extendCurrBack) {
-                    results[i - 1] = prev.copy(videoEndMs = mid)
-                    results[i] = curr.copy(
-                        videoStartMs = mid,
-                        songStartMs = curr.songStartMs - extendCurrBack
-                    )
-                }
             }
         }
 
-        return results.filter { it.videoEndMs - it.videoStartMs >= minSegmentDurationMs && it.confidence >= minConfidence }
+        val filtered = results.filter {
+            it.videoEndMs - it.videoStartMs >= minSegmentDurationMs && it.confidence >= minConfidence
+        }
+        if (filtered.isEmpty()) return emptyList()
+
+        // 5. Extend matched segments naturally along each reference song's timeline
+        //    so the entire video (0 .. durationMs) has continuous clean audio with no silent gaps.
+        val refDurationById = references.associate { it.trackId to it.durationMs }
+        return extendSegmentsToCoverVideo(
+            segments = filtered,
+            videoDurationMs = videoFp.durationMs,
+            referenceDurationById = refDurationById
+        )
+    }
+
+    /**
+     * Extends matched segments backward/forward along their aligned reference song timelines
+     * to fill unmatched intro, inter-song gaps, and outro regions without losing beat sync.
+     */
+    fun extendSegmentsToCoverVideo(
+        segments: List<DetectedSegmentMatch>,
+        videoDurationMs: Long,
+        referenceDurationById: Map<Long, Long>
+    ): List<DetectedSegmentMatch> {
+        if (segments.isEmpty() || videoDurationMs <= 0L) return segments
+
+        val mutable = segments.sortedBy { it.videoStartMs }.toMutableList()
+
+        // 1) Merge consecutive segments from the SAME song with matching offset across any gap
+        var idx = 1
+        while (idx < mutable.size) {
+            val prev = mutable[idx - 1]
+            val curr = mutable[idx]
+            val prevOffset = prev.songStartMs - prev.videoStartMs
+            val currOffset = curr.songStartMs - curr.videoStartMs
+            if (prev.referenceTrackId == curr.referenceTrackId && abs(prevOffset - currOffset) <= 250L) {
+                val mergedEnd = max(prev.videoEndMs, curr.videoEndMs)
+                val refDur = referenceDurationById[prev.referenceTrackId] ?: Long.MAX_VALUE
+                val clampedEnd = min(mergedEnd, prev.videoStartMs + (refDur - prev.songStartMs).coerceAtLeast(0L))
+                mutable[idx - 1] = prev.copy(
+                    videoEndMs = clampedEnd,
+                    confidence = max(prev.confidence, curr.confidence),
+                    matchedHashCount = prev.matchedHashCount + curr.matchedHashCount
+                )
+                mutable.removeAt(idx)
+            } else {
+                idx++
+            }
+        }
+
+        // 2) Extend first segment backward toward video 0 ms along its aligned song timeline
+        val first = mutable[0]
+        if (first.videoStartMs > 0L && first.songStartMs > 0L) {
+            val extIntro = min(first.videoStartMs, first.songStartMs)
+            mutable[0] = first.copy(
+                videoStartMs = first.videoStartMs - extIntro,
+                songStartMs = first.songStartMs - extIntro
+            )
+        }
+
+        // 3) Fill gaps between consecutive segments by extending prev forward & curr backward
+        for (i in 1 until mutable.size) {
+            val prev = mutable[i - 1]
+            val curr = mutable[i]
+            val gap = curr.videoStartMs - prev.videoEndMs
+            if (gap <= 0L) continue
+
+            val prevRefDur = referenceDurationById[prev.referenceTrackId] ?: Long.MAX_VALUE
+            val prevSongEnd = prev.songStartMs + (prev.videoEndMs - prev.videoStartMs)
+            val maxExtPrev = (prevRefDur - prevSongEnd).coerceAtLeast(0L)
+            val maxExtCurr = curr.songStartMs.coerceAtLeast(0L)
+
+            val halfGap = gap / 2L
+            var extPrev = min(halfGap, maxExtPrev)
+            var extCurr = min(gap - extPrev, maxExtCurr)
+            // If curr hit song start (0 ms) and gap remains, let prev cover the rest
+            val remaining = gap - extPrev - extCurr
+            if (remaining > 0L && maxExtPrev > extPrev) {
+                extPrev += min(remaining, maxExtPrev - extPrev)
+            }
+
+            mutable[i - 1] = prev.copy(videoEndMs = prev.videoEndMs + extPrev)
+            mutable[i] = curr.copy(
+                videoStartMs = curr.videoStartMs - extCurr,
+                songStartMs = curr.songStartMs - extCurr
+            )
+        }
+
+        // 4) Extend last segment forward toward videoDurationMs along its aligned song timeline
+        val lastIdx = mutable.lastIndex
+        val last = mutable[lastIdx]
+        if (last.videoEndMs < videoDurationMs) {
+            val lastRefDur = referenceDurationById[last.referenceTrackId] ?: Long.MAX_VALUE
+            val lastSongEnd = last.songStartMs + (last.videoEndMs - last.videoStartMs)
+            val maxExtOutro = (lastRefDur - lastSongEnd).coerceAtLeast(0L)
+            val extOutro = min(videoDurationMs - last.videoEndMs, maxExtOutro)
+            if (extOutro > 0L) {
+                mutable[lastIdx] = last.copy(videoEndMs = last.videoEndMs + extOutro)
+            }
+        }
+
+        return mutable
     }
 
     /**

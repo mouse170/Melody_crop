@@ -113,4 +113,43 @@ class AudioFingerprintMatcherTest {
         assertEquals(2L, matches[1].referenceTrackId)
         assertTrue("Second segment should start after first", matches[1].videoStartMs >= matches[0].videoEndMs)
     }
+
+    @Test
+    fun `extends segments to cover entire video across intro, middle gap, and outro`() {
+        val rawSegments = listOf(
+            com.musiccrop.medley.domain.model.DetectedSegmentMatch(
+                referenceTrackId = 1L,
+                videoStartMs = 4_000L,
+                videoEndMs = 20_000L,
+                songStartMs = 15_000L,
+                confidence = 0.85f,
+                matchedHashCount = 40
+            ),
+            com.musiccrop.medley.domain.model.DetectedSegmentMatch(
+                referenceTrackId = 2L,
+                videoStartMs = 28_000L,
+                videoEndMs = 50_000L,
+                songStartMs = 30_000L,
+                confidence = 0.82f,
+                matchedHashCount = 38
+            )
+        )
+
+        val extended = matcher.extendSegmentsToCoverVideo(
+            segments = rawSegments,
+            videoDurationMs = 60_000L,
+            referenceDurationById = mapOf(1L to 180_000L, 2L to 200_000L)
+        )
+
+        assertEquals(2, extended.size)
+        // Intro covered from 0ms, with songStartMs shifted back by exact 4000ms to keep beat sync
+        assertEquals(0L, extended[0].videoStartMs)
+        assertEquals(11_000L, extended[0].songStartMs)
+        // Middle 8s gap (20s..28s) split evenly at 24s with zero silence
+        assertEquals(24_000L, extended[0].videoEndMs)
+        assertEquals(24_000L, extended[1].videoStartMs)
+        assertEquals(26_000L, extended[1].songStartMs)
+        // Outro covered to full 60s video duration
+        assertEquals(60_000L, extended[1].videoEndMs)
+    }
 }
