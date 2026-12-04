@@ -37,11 +37,23 @@ class FfmpegExecutor(private val context: Context) {
 
             val pb = ProcessBuilder(cmd).apply {
                 redirectErrorStream(true)
-                val libDir = File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
+                val packagesRoot = File(context.noBackupFilesDir, "youtubedl-android/packages")
+                val packageLibDirs = packagesRoot.listFiles()
+                    ?.map { File(it, "usr/lib") }
+                    ?.filter { it.exists() && it.isDirectory }
+                    ?.map { it.absolutePath }
+                    .orEmpty()
+                val ffmpegLibDir = File(packagesRoot, "ffmpeg/usr/lib").absolutePath
+                val pythonLibDir = File(packagesRoot, "python/usr/lib").absolutePath
                 val nativeDir = context.applicationInfo.nativeLibraryDir
                 val existingLd = environment()["LD_LIBRARY_PATH"].orEmpty()
-                environment()["LD_LIBRARY_PATH"] = listOf(libDir.absolutePath, nativeDir, existingLd)
+                environment()["LD_LIBRARY_PATH"] = (
+                    listOf(ffmpegLibDir, pythonLibDir) +
+                        packageLibDirs +
+                        listOf(nativeDir, existingLd)
+                    )
                     .filter { it.isNotBlank() }
+                    .distinct()
                     .joinToString(":")
             }
 

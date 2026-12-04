@@ -262,11 +262,15 @@ private fun SetupTab(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("步驟二：已知歌曲清單（支援多首串燒）", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "步驟二：已知歌曲清單（支援多首串燒）",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f)
+                )
                 TextButton(onClick = onAddUrl) {
                     Icon(Icons.Default.AddLink, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
-                    Text("貼連結")
+                    Text("貼連結", maxLines = 1, softWrap = false)
                 }
             }
         }
