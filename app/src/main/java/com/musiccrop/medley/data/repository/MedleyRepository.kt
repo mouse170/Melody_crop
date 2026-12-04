@@ -47,7 +47,8 @@ class MedleyRepository(private val db: MedleyDatabase) {
         db.referenceTrackDao().getTrack(trackId)
 
     suspend fun addReferenceUrl(projectId: Long, rawUrl: String): Long {
-        val cleanUrl = extractFirstUrl(rawUrl) ?: rawUrl.trim()
+        val extracted = extractFirstUrl(rawUrl) ?: rawUrl.trim()
+        val cleanUrl = normalizeSourceUrl(extracted)
         val platform = detectPlatform(cleanUrl)
         return db.referenceTrackDao().insert(
             ReferenceTrackEntity(
@@ -84,12 +85,31 @@ class MedleyRepository(private val db: MedleyDatabase) {
 
     companion object {
         private val URL_REGEX = Regex("""https?://[^\s"'<>]+""")
+        private val YT_VIDEO_ID_REGEX = Regex("""[?&]v=([A-Za-z0-9_-]{11})""")
 
         fun extractFirstUrl(text: String): String? = URL_REGEX.find(text)?.value
+
+        /**
+         * Strips tracking & radio-mix playlist params (list=, si=, feature=) from YouTube / YouTube Music URLs
+         * so yt-dlp resolves single tracks reliably and rapidly.
+         */
+        fun normalizeSourceUrl(url: String): String {
+            val trimmed = url.trim()
+            val lower = trimmed.lowercase()
+            if ("music.youtube.com/watch" in lower) {
+                val vid = YT_VIDEO_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+                if (!vid.isNullOrBlank()) return "https://music.youtube.com/watch?v=$vid"
+            } else if ("youtube.com/watch" in lower) {
+                val vid = YT_VIDEO_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+                if (!vid.isNullOrBlank()) return "https://www.youtube.com/watch?v=$vid"
+            }
+            return trimmed
+        }
 
         fun detectPlatform(url: String): String {
             val lower = url.lowercase()
             return when {
+                "music.youtube.com" in lower -> "YT_MUSIC"
                 "youtube.com" in lower || "youtu.be" in lower -> "YOUTUBE"
                 "instagram.com" in lower || "instagr.am" in lower -> "INSTAGRAM"
                 else -> "OTHER"

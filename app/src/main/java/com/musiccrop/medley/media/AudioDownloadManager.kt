@@ -61,55 +61,75 @@ class AudioDownloadManager(private val context: Context) {
     }
 
     /**
-     * Downloads audio-only stream as M4A for a YouTube or Instagram URL.
+     * Downloads audio-only stream as M4A for a YouTube, YouTube Music, or Instagram URL.
+     * If a music.youtube.com download fails (e.g., YTM-specific restriction), automatically retries
+     * via standard www.youtube.com with the same video ID.
      */
     suspend fun downloadAudioOnly(
         url: String,
         trackId: Long,
         onProgress: (Float) -> Unit = {}
     ): Result<DownloadedAudio> = withContext(Dispatchers.IO) {
-        runCatching {
-            val outDir = File(downloadsDir, "track_$trackId").apply {
-                if (exists()) deleteRecursively()
-                mkdirs()
-            }
+        val primary = executeDownload(url, trackId, onProgress)
+        if (primary.isSuccess) return@withContext primary
 
-            // 1. Fetch title metadata first
-            val info = runCatching {
-                val infoReq = YoutubeDLRequest(url).apply {
-                    addOption("--no-playlist")
-                    if (hasCookies()) addOption("--cookies", cookiesFile.absolutePath)
-                }
-                YoutubeDL.getInstance().getInfo(infoReq)
-            }.getOrNull()
-
-            val resolvedTitle = info?.title?.takeIf { it.isNotBlank() } ?: "Track #$trackId"
-
-            // 2. Download audio-only stream and remux/extract to m4a
-            val outTemplate = File(outDir, "audio.%(ext)s").absolutePath
-            val request = YoutubeDLRequest(url).apply {
-                addOption("--no-playlist")
-                addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
-                addOption("-x")
-                addOption("--audio-format", "m4a")
-                addOption("--audio-quality", "0")
-                addOption("-o", outTemplate)
-                if (hasCookies()) {
-                    addOption("--cookies", cookiesFile.absolutePath)
-                }
-            }
-
-            YoutubeDL.getInstance().execute(request, "track_$trackId") { progress, _, _ ->
-                if (progress >= 0f) {
-                    onProgress((progress / 100f).coerceIn(0f, 1f))
-                }
-            }
-
-            val audioFile = outDir.listFiles()
-                ?.firstOrNull { it.isFile && it.length() > 0L && it.name.startsWith("audio.") }
-                ?: error("下載完成但找不到音檔輸出，請確認連結是否有效或需要匯入 Instagram cookies.txt")
-
-            DownloadedAudio(title = resolvedTitle, file = audioFile)
+        val fallbackUrl = buildYoutubeMusicFallbackUrl(url)
+        if (fallbackUrl != null) {
+            return@withContext executeDownload(fallbackUrl, trackId, onProgress)
         }
+        primary
+    }
+
+    private fun buildYoutubeMusicFallbackUrl(url: String): String? {
+        if (!url.contains("music.youtube.com", ignoreCase = true)) return null
+        return url.replace("music.youtube.com", "www.youtube.com", ignoreCase = true)
+    }
+
+    private fun executeDownload(
+        url: String,
+        trackId: Long,
+        onProgress: (Float) -> Unit
+    ): Result<DownloadedAudio> = runCatching {
+        val outDir = File(downloadsDir, "track_$trackId").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+
+        // 1. Fetch title metadata first
+        val info = runCatching {
+            val infoReq = YoutubeDLRequest(url).apply {
+                addOption("--no-playlist")
+                if (hasCookies()) addOption("--cookies", cookiesFile.absolutePath)
+            }
+            YoutubeDL.getInstance().getInfo(infoReq)
+        }.getOrNull()
+
+        val resolvedTitle = info?.title?.takeIf { it.isNotBlank() } ?: "Track #$trackId"
+
+        // 2. Download audio-only stream and remux/extract to m4a
+        val outTemplate = File(outDir, "audio.%(ext)s").absolutePath
+        val request = YoutubeDLRequest(url).apply {
+            addOption("--no-playlist")
+            addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
+            addOption("-x")
+            addOption("--audio-format", "m4a")
+            addOption("--audio-quality", "0")
+            addOption("-o", outTemplate)
+            if (hasCookies()) {
+                addOption("--cookies", cookiesFile.absolutePath)
+            }
+        }
+
+        YoutubeDL.getInstance().execute(request, "track_$trackId") { progress, _, _ ->
+            if (progress >= 0f) {
+                onProgress((progress / 100f).coerceIn(0f, 1f))
+            }
+        }
+
+        val audioFile = outDir.listFiles()
+            ?.firstOrNull { it.isFile && it.length() > 0L && it.name.startsWith("audio.") }
+            ?: error("下載完成但找不到音檔輸出，請確認連結是否有效或需要匯入 cookies.txt")
+
+        DownloadedAudio(title = resolvedTitle, file = audioFile)
     }
 }

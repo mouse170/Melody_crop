@@ -659,13 +659,13 @@ private fun AddReferenceUrlDialog(
     var text by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("貼上已知歌曲連結（YouTube / IG）") },
+        title = { Text("貼上已知歌曲連結（YT / YT Music / IG）") },
         text = {
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
                 label = { Text("支援一次貼上多行連結") },
-                placeholder = { Text("https://youtu.be/...\nhttps://www.instagram.com/reel/...") },
+                placeholder = { Text("https://music.youtube.com/watch?v=...\nhttps://youtu.be/...\nhttps://www.instagram.com/reel/...") },
                 minLines = 3,
                 maxLines = 6,
                 modifier = Modifier.fillMaxWidth()
