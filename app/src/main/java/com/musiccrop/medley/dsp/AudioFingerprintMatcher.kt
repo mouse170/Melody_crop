@@ -431,14 +431,86 @@ class AudioFingerprintMatcher(
         }
         if (filtered.isEmpty()) return emptyList()
 
-        // 5. Extend matched segments naturally along each reference song's timeline
+        // 5. Enforce domain rule: each song occupies only one contiguous region in the video
+        //    (multiple different clips from the same song may sit consecutively, but a song
+        //    never returns after another song has played).
+        val contiguous = enforceContiguousSongBlocks(filtered)
+        if (contiguous.isEmpty()) return emptyList()
+
+        // 6. Extend matched segments naturally along each reference song's timeline
         //    so the entire video (0 .. durationMs) has continuous clean audio with no silent gaps.
         val refDurationById = references.associate { it.trackId to it.durationMs }
         return extendSegmentsToCoverVideo(
-            segments = filtered,
+            segments = contiguous,
             videoDurationMs = videoFp.durationMs,
             referenceDurationById = refDurationById
         )
+    }
+
+    /**
+     * Ensures every reference song appears in at most one contiguous block of segments.
+     * Consecutive segments from the same song (even from different parts of that song) are kept intact,
+     * while weaker non-contiguous re-occurrences separated by another song are discarded as false positives.
+     */
+    fun enforceContiguousSongBlocks(
+        segments: List<DetectedSegmentMatch>
+    ): List<DetectedSegmentMatch> {
+        if (segments.size <= 1) return segments
+
+        var current = segments.sortedBy { it.videoStartMs }
+
+        // Iterate until every trackId appears in only one contiguous run
+        repeat(10) {
+            // Group consecutive segments with the same referenceTrackId into runs
+            val runs = mutableListOf<MutableList<DetectedSegmentMatch>>()
+            for (seg in current) {
+                val lastRun = runs.lastOrNull()
+                if (lastRun != null && lastRun.first().referenceTrackId == seg.referenceTrackId) {
+                    lastRun.add(seg)
+                } else {
+                    runs.add(mutableListOf(seg))
+                }
+            }
+
+            // Find all trackIds that appear in more than one non-contiguous run
+            val runIndicesByTrack = HashMap<Long, MutableList<Int>>()
+            runs.forEachIndexed { runIdx, run ->
+                runIndicesByTrack.getOrPut(run.first().referenceTrackId) { mutableListOf() }.add(runIdx)
+            }
+
+            val duplicatedTracks = runIndicesByTrack.filterValues { it.size > 1 }
+            if (duplicatedTracks.isEmpty()) return current
+
+            fun runScore(run: List<DetectedSegmentMatch>): Double =
+                run.sumOf { (it.matchedHashCount.coerceAtLeast(1) * it.confidence).toDouble() }
+
+            // Among all non-primary duplicate runs, remove the weakest one first so if it was
+            // sandwiched inside another song (e.g., B -> weak A -> B), removing it lets B reunite cleanly.
+            var weakestRunIdx = -1
+            var weakestScore = Double.POSITIVE_INFINITY
+
+            for ((_, indices) in duplicatedTracks) {
+                val bestIdx = indices.maxByOrNull { runScore(runs[it]) } ?: continue
+                for (idx in indices) {
+                    if (idx == bestIdx) continue
+                    val score = runScore(runs[idx])
+                    if (score < weakestScore) {
+                        weakestScore = score
+                        weakestRunIdx = idx
+                    }
+                }
+            }
+
+            if (weakestRunIdx < 0) return current
+
+            val next = mutableListOf<DetectedSegmentMatch>()
+            runs.forEachIndexed { idx, run ->
+                if (idx != weakestRunIdx) next.addAll(run)
+            }
+            current = next
+        }
+
+        return current
     }
 
     /**

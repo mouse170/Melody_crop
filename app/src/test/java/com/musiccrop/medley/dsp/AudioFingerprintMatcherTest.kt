@@ -152,4 +152,69 @@ class AudioFingerprintMatcherTest {
         // Outro covered to full 60s video duration
         assertEquals(60_000L, extended[1].videoEndMs)
     }
+
+    @Test
+    fun `keeps consecutive different clips of same song but drops non-contiguous false return`() {
+        val raw = listOf(
+            // Song 1: verse + chorus consecutively (valid!)
+            com.musiccrop.medley.domain.model.DetectedSegmentMatch(
+                referenceTrackId = 1L,
+                videoStartMs = 0L,
+                videoEndMs = 15_000L,
+                songStartMs = 10_000L,
+                confidence = 0.88f,
+                matchedHashCount = 60
+            ),
+            com.musiccrop.medley.domain.model.DetectedSegmentMatch(
+                referenceTrackId = 1L,
+                videoStartMs = 15_000L,
+                videoEndMs = 30_000L,
+                songStartMs = 75_000L, // Different part of Song 1
+                confidence = 0.85f,
+                matchedHashCount = 55
+            ),
+            // Song 2 starts
+            com.musiccrop.medley.domain.model.DetectedSegmentMatch(
+                referenceTrackId = 2L,
+                videoStartMs = 30_000L,
+                videoEndMs = 45_000L,
+                songStartMs = 20_000L,
+                confidence = 0.84f,
+                matchedHashCount = 50
+            ),
+            // False-positive return to Song 1 sandwiched inside Song 2
+            com.musiccrop.medley.domain.model.DetectedSegmentMatch(
+                referenceTrackId = 1L,
+                videoStartMs = 45_000L,
+                videoEndMs = 50_000L,
+                songStartMs = 95_000L,
+                confidence = 0.54f,
+                matchedHashCount = 12
+            ),
+            // Song 2 continues
+            com.musiccrop.medley.domain.model.DetectedSegmentMatch(
+                referenceTrackId = 2L,
+                videoStartMs = 50_000L,
+                videoEndMs = 65_000L,
+                songStartMs = 40_000L,
+                confidence = 0.86f,
+                matchedHashCount = 52
+            )
+        )
+
+        val cleaned = matcher.enforceContiguousSongBlocks(raw)
+        val extended = matcher.extendSegmentsToCoverVideo(
+            segments = cleaned,
+            videoDurationMs = 65_000L,
+            referenceDurationById = mapOf(1L to 180_000L, 2L to 180_000L)
+        )
+
+        // Song 1 keeps both consecutive clips (verse + chorus), false return dropped, Song 2 reunited into 1 continuous segment
+        assertEquals(3, extended.size)
+        assertEquals(1L, extended[0].referenceTrackId)
+        assertEquals(1L, extended[1].referenceTrackId)
+        assertEquals(2L, extended[2].referenceTrackId)
+        assertEquals(30_000L, extended[2].videoStartMs)
+        assertEquals(65_000L, extended[2].videoEndMs)
+    }
 }
