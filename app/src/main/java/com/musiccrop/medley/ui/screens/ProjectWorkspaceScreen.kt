@@ -134,10 +134,11 @@ fun ProjectWorkspaceScreen(
                     onClick = { selectedTab = 0 },
                     text = { Text("1. 影片與歌曲 (${tracks.size})") }
                 )
+                val validSegmentCount = segments.count { it.confidence >= 0.50f }
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("2. 對齊預覽 (${segments.size})") }
+                    text = { Text("2. 對齊預覽 ($validSegmentCount)") }
                 )
             }
 
@@ -377,6 +378,7 @@ private fun PreviewAndTuneTab(
     onShareFile: (String) -> Unit
 ) {
     val trackMap = remember(tracks) { tracks.associateBy { it.id } }
+    val validSegments = remember(segments) { segments.filter { it.confidence >= 0.50f } }
 
     LazyColumn(
         modifier = Modifier
@@ -403,7 +405,7 @@ private fun PreviewAndTuneTab(
                 }
                 Button(
                     onClick = { project?.let { viewModel.renderPreviewVideo(it.id) } },
-                    enabled = project != null && segments.any { it.enabled } && !isRendering,
+                    enabled = project != null && validSegments.any { it.enabled } && !isRendering,
                     modifier = Modifier.weight(1f)
                 ) {
                     if (isRendering) {
@@ -419,7 +421,7 @@ private fun PreviewAndTuneTab(
                 }
                 Button(
                     onClick = { project?.let { viewModel.exportVideoToGallery(it.id) } },
-                    enabled = project != null && segments.any { it.enabled } && !isRendering,
+                    enabled = project != null && validSegments.any { it.enabled } && !isRendering,
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Default.SaveAlt, contentDescription = null)
@@ -455,58 +457,90 @@ private fun PreviewAndTuneTab(
             }
         }
 
-        // Ambient mix settings card
+        // Audio replacement mode card (default: 100% replace original recorded sound)
         if (project != null) {
             item {
+                val isFullReplace = project.ambientRetentionRatio <= 0.001f && !project.keepOriginalOnUnmatched
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "現場原聲保留比例：${(project.ambientRetentionRatio * 100).toInt()}%",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                        Slider(
-                            value = project.ambientRetentionRatio,
-                            onValueChange = { ratio ->
-                                viewModel.updateMixSettings(project, ratio, project.keepOriginalOnUnmatched)
-                            },
-                            valueRange = 0f..0.5f
-                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "未匹配區段（開頭／講話／結尾）保留原影片聲音",
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "完全取代原錄製聲音（100% 靜音現場音）",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = "僅輸出對齊後的 YouTube／IG 乾淨多首音源",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Switch(
-                                checked = project.keepOriginalOnUnmatched,
-                                onCheckedChange = { checked ->
-                                    viewModel.updateMixSettings(project, project.ambientRetentionRatio, checked)
+                                checked = isFullReplace,
+                                onCheckedChange = { full ->
+                                    if (full) {
+                                        viewModel.updateMixSettings(project, 0f, false)
+                                    } else {
+                                        viewModel.updateMixSettings(project, 0.15f, true)
+                                    }
                                 }
                             )
+                        }
+
+                        if (!isFullReplace) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "現場原聲保留比例：${(project.ambientRetentionRatio * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Slider(
+                                value = project.ambientRetentionRatio,
+                                onValueChange = { ratio ->
+                                    viewModel.updateMixSettings(project, ratio, project.keepOriginalOnUnmatched)
+                                },
+                                valueRange = 0f..0.5f
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "未匹配區段保留原影片聲音",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = project.keepOriginalOnUnmatched,
+                                    onCheckedChange = { checked ->
+                                        viewModel.updateMixSettings(project, project.ambientRetentionRatio, checked)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Matched segments list with millisecond fine-tuning
-        if (segments.isEmpty()) {
+        // Matched segments list (>= 50% confidence only)
+        if (validSegments.isEmpty()) {
             item {
                 Text(
-                    text = "尚未產生辨識結果，請先於「影片與歌曲」分頁點擊「開始聲紋辨識並自動對齊」。",
+                    text = "尚無信心度達 50% 以上的辨識結果，請於「影片與歌曲」分頁匯入所有出現的歌曲後點擊「開始聲紋辨識並自動對齊」。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         } else {
-            items(segments, key = { it.id }) { seg ->
+            items(validSegments, key = { it.id }) { seg ->
                 val track = trackMap[seg.referenceTrackId]
                 MatchedSegmentCard(
                     segment = seg,

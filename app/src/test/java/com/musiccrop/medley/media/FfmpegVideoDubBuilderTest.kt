@@ -64,4 +64,64 @@ class FfmpegVideoDubBuilderTest {
         assertTrue(filterGraph.contains("adelay=2000|2000"))
         assertTrue(filterGraph.contains("amix=inputs=2:duration=first:normalize=0"))
     }
+
+    @Test
+    fun `fully mutes original audio and ignores segments below 50 percent confidence`() {
+        val project = VideoProjectEntity(
+            id = 2L,
+            name = "Full Replace Multi-Song",
+            videoFilePath = "/data/videos/project_2.mp4",
+            ambientRetentionRatio = 0f,
+            keepOriginalOnUnmatched = false
+        )
+        val tracks = mapOf(
+            10L to ReferenceTrackEntity(
+                id = 10L,
+                projectId = 2L,
+                sourceUrl = "https://youtu.be/songA",
+                platform = "YOUTUBE",
+                title = "Song A",
+                localAudioPath = "/data/downloads/track_10/audio.m4a",
+                durationMs = 180_000L,
+                status = TrackStatus.READY
+            )
+        )
+        val segments = listOf(
+            MatchedSegmentEntity(
+                id = 1L,
+                projectId = 2L,
+                referenceTrackId = 10L,
+                orderIndex = 0,
+                videoStartMs = 0L,
+                videoEndMs = 8_000L,
+                songStartMs = 10_000L,
+                confidence = 0.32f, // Should be filtered out (< 50%)
+                enabled = true
+            ),
+            MatchedSegmentEntity(
+                id = 2L,
+                projectId = 2L,
+                referenceTrackId = 10L,
+                orderIndex = 1,
+                videoStartMs = 8_000L,
+                videoEndMs = 20_000L,
+                songStartMs = 30_000L,
+                confidence = 0.85f,
+                enabled = true
+            )
+        )
+
+        val args = FfmpegVideoDubBuilder.buildVideoDubArgs(
+            videoFile = File("/data/videos/project_2.mp4"),
+            project = project,
+            segments = segments,
+            trackById = tracks,
+            outputMp4File = File("/data/exports/out_full.mp4")
+        )
+
+        val filterGraph = args[args.indexOf("-filter_complex") + 1]
+        assertTrue(filterGraph.contains("volume=0[orig]"))
+        assertTrue(filterGraph.contains("atrim=start=30.000:duration=12.000"))
+        assertTrue(filterGraph.contains("amix=inputs=2:duration=first:normalize=0"))
+    }
 }

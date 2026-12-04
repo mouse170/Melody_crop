@@ -37,7 +37,9 @@ class AudioFingerprintMatcher(
     private val fftSize: Int = 1024,
     private val hopSize: Int = 256,
     private val minHashVotesPerWindow: Int = 8,
-    private val minSegmentDurationMs: Long = 2_500L
+    private val minConfidence: Float = 0.50f,
+    private val minSegmentDurationMs: Long = 2_500L,
+    private val maxGapToBridgeMs: Long = 1_500L
 ) {
     private val window = Fft.hannWindow(fftSize)
 
@@ -321,16 +323,18 @@ class AudioFingerprintMatcher(
                 val prominence = (bestVotes - secondVotes * 0.5f) / max(1f, bestVotes.toFloat())
                 val density = (bestVotes.toFloat() / max(1, totalWindowHashes).toFloat()) * 14f
                 val confidence = (0.45f * prominence + 0.55f * density.coerceIn(0f, 1f)).coerceIn(0.15f, 0.99f)
-                hits.add(
-                    WindowHit(
-                        windowStartFrame = winStart,
-                        windowEndFrame = winEnd,
-                        refIndex = bestRef,
-                        offsetFrames = bestBucket * 2,
-                        votes = bestVotes,
-                        confidence = confidence
+                if (confidence >= minConfidence) {
+                    hits.add(
+                        WindowHit(
+                            windowStartFrame = winStart,
+                            windowEndFrame = winEnd,
+                            refIndex = bestRef,
+                            offsetFrames = bestBucket * 2,
+                            votes = bestVotes,
+                            confidence = confidence
+                        )
                     )
-                )
+                }
             }
 
             if (winEnd >= totalVideoFrames) break
@@ -393,24 +397,27 @@ class AudioFingerprintMatcher(
             if (videoEndMs - videoStartMs >= minSegmentDurationMs) {
                 val avgConf = group.map { it.confidence }.average().toFloat().coerceIn(0f, 1f)
                 val totalVotes = group.sumOf { it.votes }
-                results.add(
-                    DetectedSegmentMatch(
-                        referenceTrackId = refFp.trackId,
-                        videoStartMs = videoStartMs,
-                        videoEndMs = videoEndMs,
-                        songStartMs = songStartMs,
-                        confidence = avgConf,
-                        matchedHashCount = totalVotes
+                if (avgConf >= minConfidence) {
+                    results.add(
+                        DetectedSegmentMatch(
+                            referenceTrackId = refFp.trackId,
+                            videoStartMs = videoStartMs,
+                            videoEndMs = videoEndMs,
+                            songStartMs = songStartMs,
+                            confidence = avgConf,
+                            matchedHashCount = totalVotes
+                        )
                     )
-                )
+                }
             }
         }
 
-        // 4. Resolve any slight boundary overlap between consecutive segments cleanly at midpoint
+        // 4. Resolve slight overlaps or small transition gaps (<= maxGapToBridgeMs) between consecutive songs
         for (i in 1 until results.size) {
             val prev = results[i - 1]
             val curr = results[i]
-            if (curr.videoStartMs < prev.videoEndMs) {
+            val gap = curr.videoStartMs - prev.videoEndMs
+            if (gap < 0L) {
                 val mid = (prev.videoEndMs + curr.videoStartMs) / 2L
                 val delta = mid - curr.videoStartMs
                 results[i - 1] = prev.copy(videoEndMs = mid)
@@ -418,10 +425,20 @@ class AudioFingerprintMatcher(
                     videoStartMs = mid,
                     songStartMs = (curr.songStartMs + delta).coerceAtLeast(0L)
                 )
+            } else if (gap in 1L..maxGapToBridgeMs) {
+                val mid = (prev.videoEndMs + curr.videoStartMs) / 2L
+                val extendCurrBack = curr.videoStartMs - mid
+                if (curr.songStartMs >= extendCurrBack) {
+                    results[i - 1] = prev.copy(videoEndMs = mid)
+                    results[i] = curr.copy(
+                        videoStartMs = mid,
+                        songStartMs = curr.songStartMs - extendCurrBack
+                    )
+                }
             }
         }
 
-        return results.filter { it.videoEndMs - it.videoStartMs >= minSegmentDurationMs }
+        return results.filter { it.videoEndMs - it.videoStartMs >= minSegmentDurationMs && it.confidence >= minConfidence }
     }
 
     /**

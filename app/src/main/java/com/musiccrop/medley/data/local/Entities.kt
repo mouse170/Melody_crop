@@ -17,8 +17,8 @@ data class VideoProjectEntity(
     val videoDurationMs: Long = 0L,
     /** 0.0f = 100% clean replacement; 0.0f..0.5f = retain ambient live sound (applause, footsteps) */
     val ambientRetentionRatio: Float = 0.0f,
-    /** If true, unmatched intro/outro/speech segments keep original video sound */
-    val keepOriginalOnUnmatched: Boolean = true,
+    /** Default false: completely mute original recorded audio and replace with matched YouTube/IG tracks */
+    val keepOriginalOnUnmatched: Boolean = false,
     /** Fade duration (ms) at segment boundaries for smooth audio transitions */
     val boundaryFadeMs: Long = 350L,
     val matchStatus: MatchStatus = MatchStatus.IDLE,

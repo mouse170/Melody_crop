@@ -41,14 +41,14 @@ object FfmpegVideoDubBuilder {
         outputMp4File: File
     ): List<String> {
         val activeSegments = segments
-            .filter { it.enabled && it.videoEndMs > it.videoStartMs }
+            .filter { it.enabled && it.confidence >= 0.50f && it.videoEndMs > it.videoStartMs }
             .mapNotNull { seg ->
                 val path = trackById[seg.referenceTrackId]?.localAudioPath
                 if (path.isNullOrBlank()) null else seg to path
             }
             .sortedBy { it.first.videoStartMs }
 
-        require(activeSegments.isNotEmpty()) { "沒有已啟用的匹配音訊片段可供替換" }
+        require(activeSegments.isNotEmpty()) { "沒有信心度達 50% 以上且已啟用的匹配音訊片段可供替換" }
 
         val args = mutableListOf(
             "-y",
@@ -66,21 +66,28 @@ object FfmpegVideoDubBuilder {
 
         val filterParts = mutableListOf<String>()
 
-        // 1. Original video audio track volume expression:
-        //    Inside any matched segment -> ambientVol; outside -> unmatchedVol
-        val insideExpr = activeSegments.joinToString("+") { (seg, _) ->
-            val s = formatSec(seg.videoStartMs / 1000.0)
-            val e = formatSec(seg.videoEndMs / 1000.0)
-            "between(t,$s,$e)"
-        }
-        val ambStr = String.format(Locale.US, "%.3f", ambientVol)
-        val unmStr = String.format(Locale.US, "%.3f", unmatchedVol)
-        val volExpr = "if(gt($insideExpr,0),$ambStr,$unmStr)"
+        // 1. Original video audio track:
+        //    When fully replacing original audio (ambientVol == 0 and !keepOriginalOnUnmatched),
+        //    strictly mute [0:a] to 0 so zero recorded noise leaks through while preserving exact duration.
+        if (ambientVol <= 0.001f && !project.keepOriginalOnUnmatched) {
+            filterParts.add(
+                "[0:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=0[orig]"
+            )
+        } else {
+            val insideExpr = activeSegments.joinToString("+") { (seg, _) ->
+                val s = formatSec(seg.videoStartMs / 1000.0)
+                val e = formatSec(seg.videoEndMs / 1000.0)
+                "between(t,$s,$e)"
+            }
+            val ambStr = String.format(Locale.US, "%.3f", ambientVol)
+            val unmStr = String.format(Locale.US, "%.3f", unmatchedVol)
+            val volExpr = "if(gt($insideExpr,0),$ambStr,$unmStr)"
 
-        filterParts.add(
-            "[0:a]aformat=sample_rates=44100:channel_layouts=stereo," +
-                "volume='$volExpr':eval=frame[orig]"
-        )
+            filterParts.add(
+                "[0:a]aformat=sample_rates=44100:channel_layouts=stereo," +
+                    "volume='$volExpr':eval=frame[orig]"
+            )
+        }
 
         // 2. Each matched clean song segment: trim -> fade in/out -> adelay to videoStartMs
         val mixInputs = mutableListOf("[orig]")
