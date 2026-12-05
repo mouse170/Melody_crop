@@ -167,6 +167,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun renameProject(project: VideoProjectEntity, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch {
+            repo.updateProject(project.copy(name = trimmed))
+            _banner.value = UiBannerState("已重新命名專案為：$trimmed")
+        }
+    }
+
     fun deleteProject(project: VideoProjectEntity) {
         viewModelScope.launch {
             project.videoFilePath?.let { path -> runCatching { File(path).delete() } }
@@ -522,6 +531,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 UiBannerState("已匯入 cookies.txt")
             } else {
                 UiBannerState("匯入失敗：${res.exceptionOrNull()?.message}", isError = true)
+            }
+        }
+    }
+
+    fun captureCookiesFromWebView(onCaptured: () -> Unit = {}) {
+        viewModelScope.launch {
+            val res = app.downloadManager.captureCookiesFromWebView()
+            _hasCookies.value = app.downloadManager.hasCookies()
+            if (res.isSuccess) {
+                _banner.value = UiBannerState("已成功從手機內建瀏覽器匯入 ${res.getOrThrow()} 筆登入 Cookie")
+                onCaptured()
+            } else {
+                _banner.value = UiBannerState(
+                    res.exceptionOrNull()?.message ?: "擷取 Cookie 失敗",
+                    isError = true
+                )
             }
         }
     }

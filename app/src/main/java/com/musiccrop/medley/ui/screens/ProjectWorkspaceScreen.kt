@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddLink
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -98,6 +99,7 @@ fun ProjectWorkspaceScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showAddUrlDialog by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
 
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -134,6 +136,11 @@ fun ProjectWorkspaceScreen(
                     }
                 },
                 actions = {
+                    if (currentProject != null) {
+                        IconButton(onClick = { showRenameDialog = true }) {
+                            Icon(Icons.Default.Edit, contentDescription = "重新命名專案")
+                        }
+                    }
                     IconButton(onClick = { showAddUrlDialog = true }) {
                         Icon(Icons.Default.AddLink, contentDescription = "貼上已知歌曲連結")
                     }
@@ -218,6 +225,37 @@ fun ProjectWorkspaceScreen(
                     .map { it.trim() }
                     .filter { it.isNotBlank() }
                     .forEach { line -> viewModel.addReferenceUrlAndDownload(projectId, line) }
+            }
+        )
+    }
+
+    if (showRenameDialog && currentProject != null) {
+        var editedName by remember(currentProject.id) { mutableStateOf(currentProject.name) }
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text("重新命名專案") },
+            text = {
+                OutlinedTextField(
+                    value = editedName,
+                    onValueChange = { editedName = it },
+                    label = { Text("專案名稱") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.renameProject(currentProject, editedName)
+                        showRenameDialog = false
+                    },
+                    enabled = editedName.isNotBlank()
+                ) {
+                    Text("儲存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) { Text("取消") }
             }
         )
     }

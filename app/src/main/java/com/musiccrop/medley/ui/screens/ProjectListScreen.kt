@@ -17,9 +17,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.musiccrop.medley.data.local.VideoProjectEntity
 import com.musiccrop.medley.ui.CachedAudioTrackItem
 import com.musiccrop.medley.ui.MainViewModel
+import com.musiccrop.medley.ui.components.CookieWebLoginDialog
 import com.musiccrop.medley.ui.components.formatMs
 import java.util.Locale
 
@@ -62,6 +65,8 @@ fun ProjectListScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showDownloadedSongsDialog by remember { mutableStateOf(false) }
+    var showWebCookieLoginDialog by remember { mutableStateOf(false) }
+    var renamingProject by remember { mutableStateOf<VideoProjectEntity?>(null) }
 
     val cookiePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -118,6 +123,7 @@ fun ProjectListScreen(
                     VideoProjectCard(
                         project = project,
                         onClick = { onOpenProject(project.id) },
+                        onRename = { renamingProject = project },
                         onDelete = { viewModel.deleteProject(project) }
                     )
                 }
@@ -193,10 +199,19 @@ fun ProjectListScreen(
                         )
                     }
                     Text(
-                        text = "若 YouTube 或 Instagram 解析失敗，可一鍵更新內建 yt-dlp 核心；若遇到需登入的 IG Reels，請匯入 Netscape 格式 cookies.txt。",
+                        text = "若 IG Reels 或部分受限影片無法下載，可直接在手機內建瀏覽器登入 IG／YouTube，App 會自動擷取登入 Cookie。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Button(
+                        onClick = {
+                            showSettingsDialog = false
+                            showWebCookieLoginDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (hasCookies) "內建瀏覽器登入更新 Cookie（已設定）" else "手機內建瀏覽器登入並擷取 Cookie")
+                    }
                     OutlinedButton(
                         onClick = { viewModel.updateYtDlp() },
                         modifier = Modifier.fillMaxWidth()
@@ -207,7 +222,7 @@ fun ProjectListScreen(
                         onClick = { cookiePicker.launch(arrayOf("text/plain", "*/*")) },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(if (hasCookies) "已載入 cookies.txt（點擊替換）" else "匯入 cookies.txt")
+                        Text("進階：從檔案匯入 cookies.txt")
                     }
                     if (hasCookies) {
                         TextButton(
@@ -231,6 +246,48 @@ fun ProjectListScreen(
             onDeleteSong = { viewModel.deleteCachedSong(it.localAudioPath) },
             onClearAll = { viewModel.clearAllCachedSongs(downloadedSongs) },
             onDismiss = { showDownloadedSongsDialog = false }
+        )
+    }
+
+    if (showWebCookieLoginDialog) {
+        CookieWebLoginDialog(
+            onCaptureCookies = {
+                viewModel.captureCookiesFromWebView {
+                    showWebCookieLoginDialog = false
+                }
+            },
+            onDismiss = { showWebCookieLoginDialog = false }
+        )
+    }
+
+    renamingProject?.let { target ->
+        var editedName by remember(target.id) { mutableStateOf(target.name) }
+        AlertDialog(
+            onDismissRequest = { renamingProject = null },
+            title = { Text("重新命名專案") },
+            text = {
+                OutlinedTextField(
+                    value = editedName,
+                    onValueChange = { editedName = it },
+                    label = { Text("專案名稱") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.renameProject(target, editedName)
+                        renamingProject = null
+                    },
+                    enabled = editedName.isNotBlank()
+                ) {
+                    Text("儲存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingProject = null }) { Text("取消") }
+            }
         )
     }
 }
@@ -319,6 +376,7 @@ private fun DownloadedSongsManagerDialog(
 private fun VideoProjectCard(
     project: VideoProjectEntity,
     onClick: () -> Unit,
+    onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
     Card(
@@ -348,12 +406,21 @@ private fun VideoProjectCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = onDelete) {
-                Icon(
-                    Icons.Default.Delete,
-                    contentDescription = "刪除專案",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row {
+                IconButton(onClick = onRename) {
+                    Icon(
+                        Icons.Default.Edit,
+                        contentDescription = "重新命名專案",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = "刪除專案",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
