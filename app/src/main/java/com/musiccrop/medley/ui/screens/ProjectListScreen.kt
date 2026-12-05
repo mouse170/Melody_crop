@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -41,8 +43,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.musiccrop.medley.data.local.VideoProjectEntity
+import com.musiccrop.medley.ui.CachedAudioTrackItem
 import com.musiccrop.medley.ui.MainViewModel
 import com.musiccrop.medley.ui.components.formatMs
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,8 +56,10 @@ fun ProjectListScreen(
 ) {
     val projects by viewModel.projects.collectAsState()
     val hasCookies by viewModel.hasCookies.collectAsState()
+    val downloadedSongs by viewModel.downloadedSongs.collectAsState()
     var showCreateDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showDownloadedSongsDialog by remember { mutableStateOf(false) }
 
     val cookiePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -149,11 +155,23 @@ fun ProjectListScreen(
     }
 
     if (showSettingsDialog) {
+        val totalSizeMb = downloadedSongs.sumOf { it.fileSizeBytes } / (1024.0 * 1024.0)
         AlertDialog(
             onDismissRequest = { showSettingsDialog = false },
-            title = { Text("下載引擎與 IG Cookies 設定") },
+            title = { Text("選項與儲存空間管理") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            showSettingsDialog = false
+                            showDownloadedSongsDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "管理已下載的所有歌曲 (${downloadedSongs.size} 首 · ${String.format(Locale.US, "%.1f", totalSizeMb)} MB)"
+                        )
+                    }
                     Text(
                         text = "若 YouTube 或 Instagram 解析失敗，可一鍵更新內建 yt-dlp 核心；若遇到需登入的 IG Reels，請匯入 Netscape 格式 cookies.txt。",
                         style = MaterialTheme.typography.bodySmall,
@@ -186,6 +204,95 @@ fun ProjectListScreen(
             }
         )
     }
+
+    if (showDownloadedSongsDialog) {
+        DownloadedSongsManagerDialog(
+            songs = downloadedSongs,
+            onDeleteSong = { viewModel.deleteCachedSong(it.localAudioPath) },
+            onClearAll = { viewModel.clearAllCachedSongs(downloadedSongs) },
+            onDismiss = { showDownloadedSongsDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun DownloadedSongsManagerDialog(
+    songs: List<CachedAudioTrackItem>,
+    onDeleteSong: (CachedAudioTrackItem) -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val totalMb = songs.sumOf { it.fileSizeBytes } / (1024.0 * 1024.0)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("已下載歌曲管理") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "共 ${songs.size} 首本機音檔，佔用 ${String.format(Locale.US, "%.1f", totalMb)} MB（相同連結跨專案會自動複用，無需重複下載）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (songs.isEmpty()) {
+                    Text(
+                        text = "目前沒有已下載的歌曲檔案。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(songs, key = { it.localAudioPath }) { song ->
+                            val sizeMb = song.fileSizeBytes / (1024.0 * 1024.0)
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(song.title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                                        val usageText = if (song.usageCount > 1) " · ${song.usageCount} 個專案共用" else ""
+                                        Text(
+                                            text = "${song.platform} · ${formatMs(song.durationMs)} · ${String.format(Locale.US, "%.1f", sizeMb)} MB$usageText",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    IconButton(onClick = { onDeleteSong(song) }) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = "刪除釋出空間",
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (songs.isNotEmpty()) {
+                TextButton(onClick = onClearAll) {
+                    Text("全部清空", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("關閉") }
+        }
+    )
 }
 
 @Composable

@@ -6,6 +6,7 @@ import com.musiccrop.medley.data.local.ReferenceTrackEntity
 import com.musiccrop.medley.data.local.VideoProjectEntity
 import com.musiccrop.medley.domain.model.TrackStatus
 import kotlinx.coroutines.flow.Flow
+import java.io.File
 
 class MedleyRepository(private val db: MedleyDatabase) {
 
@@ -46,11 +47,49 @@ class MedleyRepository(private val db: MedleyDatabase) {
     suspend fun getTrack(trackId: Long): ReferenceTrackEntity? =
         db.referenceTrackDao().getTrack(trackId)
 
-    suspend fun addReferenceUrl(projectId: Long, rawUrl: String): Long {
+    fun observeAllReadyTracks(): Flow<List<ReferenceTrackEntity>> =
+        db.referenceTrackDao().observeAllReadyTracks()
+
+    suspend fun countTracksUsingFile(localAudioPath: String): Int =
+        db.referenceTrackDao().countTracksUsingFile(localAudioPath)
+
+    suspend fun clearAudioPathReferences(localAudioPath: String) {
+        db.referenceTrackDao().clearAudioPathReferences(
+            localAudioPath = localAudioPath,
+            status = TrackStatus.PENDING,
+            errorMessage = "本機歌曲檔案已刪除，點擊重試可重新下載"
+        )
+    }
+
+    /**
+     * Adds a reference URL to [projectId]. If an identical normalized URL (without tracking params)
+     * has already been downloaded and its local audio file exists, reuses the cached file directly
+     * and returns `trackId to true` (skipping download).
+     */
+    suspend fun addOrReuseReferenceUrl(projectId: Long, rawUrl: String): Pair<Long, Boolean> {
         val extracted = extractFirstUrl(rawUrl) ?: rawUrl.trim()
         val cleanUrl = normalizeSourceUrl(extracted)
         val platform = detectPlatform(cleanUrl)
-        return db.referenceTrackDao().insert(
+
+        val cached = db.referenceTrackDao().findLatestReadyByUrl(cleanUrl)
+        val cachedPath = cached?.localAudioPath
+        if (cached != null && !cachedPath.isNullOrBlank() && File(cachedPath).let { it.exists() && it.length() > 0L }) {
+            val reusedId = db.referenceTrackDao().insert(
+                ReferenceTrackEntity(
+                    projectId = projectId,
+                    sourceUrl = cleanUrl,
+                    platform = platform,
+                    title = cached.title,
+                    localAudioPath = cachedPath,
+                    durationMs = cached.durationMs,
+                    status = TrackStatus.READY,
+                    errorMessage = null
+                )
+            )
+            return reusedId to true
+        }
+
+        val trackId = db.referenceTrackDao().insert(
             ReferenceTrackEntity(
                 projectId = projectId,
                 sourceUrl = cleanUrl,
@@ -59,6 +98,7 @@ class MedleyRepository(private val db: MedleyDatabase) {
                 status = TrackStatus.PENDING
             )
         )
+        return trackId to false
     }
 
     suspend fun updateTrack(track: ReferenceTrackEntity) {
@@ -86,24 +126,42 @@ class MedleyRepository(private val db: MedleyDatabase) {
     companion object {
         private val URL_REGEX = Regex("""https?://[^\s"'<>]+""")
         private val YT_VIDEO_ID_REGEX = Regex("""[?&]v=([A-Za-z0-9_-]{11})""")
+        private val YOUTU_BE_ID_REGEX = Regex("""youtu\.be/([A-Za-z0-9_-]{11})""")
+        private val YT_SHORTS_ID_REGEX = Regex("""youtube\.com/shorts/([A-Za-z0-9_-]{11})""")
+        private val IG_PATH_REGEX = Regex("""^(https?://(?:www\.)?(?:instagram\.com|instagr\.am)/[^?#]+)""", RegexOption.IGNORE_CASE)
 
         fun extractFirstUrl(text: String): String? = URL_REGEX.find(text)?.value
 
         /**
-         * Strips tracking & radio-mix playlist params (list=, si=, feature=) from YouTube / YouTube Music URLs
-         * so yt-dlp resolves single tracks reliably and rapidly.
+         * Strips tracking & radio-mix playlist params (si=, list=, feature=, igsh=, utm_*, etc.)
+         * from YouTube, YouTube Music, and Instagram URLs for reliable deduplication & fast resolving.
          */
         fun normalizeSourceUrl(url: String): String {
             val trimmed = url.trim()
             val lower = trimmed.lowercase()
-            if ("music.youtube.com/watch" in lower) {
-                val vid = YT_VIDEO_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
-                if (!vid.isNullOrBlank()) return "https://music.youtube.com/watch?v=$vid"
-            } else if ("youtube.com/watch" in lower) {
-                val vid = YT_VIDEO_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
-                if (!vid.isNullOrBlank()) return "https://www.youtube.com/watch?v=$vid"
+            when {
+                "music.youtube.com/watch" in lower -> {
+                    val vid = YT_VIDEO_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+                    if (!vid.isNullOrBlank()) return "https://music.youtube.com/watch?v=$vid"
+                }
+                "youtu.be/" in lower -> {
+                    val vid = YOUTU_BE_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+                    if (!vid.isNullOrBlank()) return "https://www.youtube.com/watch?v=$vid"
+                }
+                "youtube.com/shorts/" in lower -> {
+                    val vid = YT_SHORTS_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+                    if (!vid.isNullOrBlank()) return "https://www.youtube.com/watch?v=$vid"
+                }
+                "youtube.com/watch" in lower -> {
+                    val vid = YT_VIDEO_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+                    if (!vid.isNullOrBlank()) return "https://www.youtube.com/watch?v=$vid"
+                }
+                "instagram.com/" in lower || "instagr.am/" in lower -> {
+                    val base = IG_PATH_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+                    if (!base.isNullOrBlank()) return base.trimEnd('/') + "/"
+                }
             }
-            return trimmed
+            return trimmed.substringBefore("?utm_").substringBefore("&utm_")
         }
 
         fun detectPlatform(url: String): String {

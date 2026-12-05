@@ -41,6 +41,22 @@ interface ReferenceTrackDao {
     @Query("SELECT * FROM reference_tracks WHERE id = :trackId")
     suspend fun getTrack(trackId: Long): ReferenceTrackEntity?
 
+    @Query("SELECT * FROM reference_tracks WHERE status = 'READY' AND localAudioPath IS NOT NULL ORDER BY addedAt DESC")
+    fun observeAllReadyTracks(): Flow<List<ReferenceTrackEntity>>
+
+    @Query("SELECT * FROM reference_tracks WHERE sourceUrl = :sourceUrl AND status = 'READY' AND localAudioPath IS NOT NULL ORDER BY addedAt DESC LIMIT 1")
+    suspend fun findLatestReadyByUrl(sourceUrl: String): ReferenceTrackEntity?
+
+    @Query("SELECT COUNT(*) FROM reference_tracks WHERE localAudioPath = :localAudioPath")
+    suspend fun countTracksUsingFile(localAudioPath: String): Int
+
+    @Query("UPDATE reference_tracks SET localAudioPath = NULL, status = :status, errorMessage = :errorMessage WHERE localAudioPath = :localAudioPath")
+    suspend fun clearAudioPathReferences(
+        localAudioPath: String,
+        status: com.musiccrop.medley.domain.model.TrackStatus,
+        errorMessage: String?
+    )
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(track: ReferenceTrackEntity): Long
 

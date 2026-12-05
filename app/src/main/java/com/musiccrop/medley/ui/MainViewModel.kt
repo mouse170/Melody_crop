@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,6 +38,16 @@ enum class PreviewVideoMode {
     REPLACED,
     DUAL_TRACK_SYNC
 }
+
+data class CachedAudioTrackItem(
+    val localAudioPath: String,
+    val title: String,
+    val platform: String,
+    val sourceUrl: String,
+    val durationMs: Long,
+    val fileSizeBytes: Long,
+    val usageCount: Int
+)
 
 data class UiBannerState(
     val message: String? = null,
@@ -60,6 +71,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     val projects: StateFlow<List<VideoProjectEntity>> = repo.observeAllProjects()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val downloadedSongs: StateFlow<List<CachedAudioTrackItem>> = repo.observeAllReadyTracks()
+        .map { tracks ->
+            tracks.groupBy { it.localAudioPath.orEmpty() }
+                .mapNotNull { (path, group) ->
+                    if (path.isBlank()) return@mapNotNull null
+                    val file = File(path)
+                    if (!file.exists()) return@mapNotNull null
+                    val rep = group.first()
+                    CachedAudioTrackItem(
+                        localAudioPath = path,
+                        title = rep.title,
+                        platform = rep.platform,
+                        sourceUrl = rep.sourceUrl,
+                        durationMs = rep.durationMs,
+                        fileSizeBytes = file.length(),
+                        usageCount = group.size
+                    )
+                }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _pendingSharedUrl = MutableStateFlow<String?>(null)
@@ -172,9 +204,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addReferenceUrlAndDownload(projectId: Long, rawUrl: String) {
         viewModelScope.launch {
-            val trackId = repo.addReferenceUrl(projectId, rawUrl)
-            enqueueDownloadWorker(trackId)
-            _banner.value = UiBannerState("已加入歌曲下載佇列")
+            val (trackId, reused) = repo.addOrReuseReferenceUrl(projectId, rawUrl)
+            if (reused) {
+                _banner.value = UiBannerState("偵測到相同歌曲連結，已直接複用本機快取（免重複下載）")
+            } else {
+                enqueueDownloadWorker(trackId)
+                _banner.value = UiBannerState("已加入歌曲下載佇列")
+            }
         }
     }
 
@@ -185,10 +221,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteTrack(track: ReferenceTrackEntity) {
         viewModelScope.launch {
-            track.localAudioPath?.let { path ->
-                runCatching { File(path).parentFile?.deleteRecursively() }
-            }
+            val path = track.localAudioPath
             repo.deleteTrack(track)
+            if (!path.isNullOrBlank()) {
+                val remaining = repo.countTracksUsingFile(path)
+                if (remaining == 0) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { File(path).parentFile?.deleteRecursively() }
+                    }
+                }
+            }
+        }
+    }
+
+    fun deleteCachedSong(localAudioPath: String) {
+        viewModelScope.launch {
+            val freedBytes = withContext(Dispatchers.IO) {
+                val file = File(localAudioPath)
+                val size = if (file.exists()) file.length() else 0L
+                runCatching { file.parentFile?.deleteRecursively() }
+                size
+            }
+            repo.clearAudioPathReferences(localAudioPath)
+            val freedMb = String.format(java.util.Locale.US, "%.1f", freedBytes / (1024.0 * 1024.0))
+            _banner.value = UiBannerState("已刪除歌曲檔案，釋出 $freedMb MB 空間")
+        }
+    }
+
+    fun clearAllCachedSongs(items: List<CachedAudioTrackItem>) {
+        viewModelScope.launch {
+            var totalFreed = 0L
+            for (item in items) {
+                totalFreed += withContext(Dispatchers.IO) {
+                    val file = File(item.localAudioPath)
+                    val size = if (file.exists()) file.length() else 0L
+                    runCatching { file.parentFile?.deleteRecursively() }
+                    size
+                }
+                repo.clearAudioPathReferences(item.localAudioPath)
+            }
+            val freedMb = String.format(java.util.Locale.US, "%.1f", totalFreed / (1024.0 * 1024.0))
+            _banner.value = UiBannerState("已清空全部已下載歌曲，共釋出 $freedMb MB 空間")
         }
     }
 
