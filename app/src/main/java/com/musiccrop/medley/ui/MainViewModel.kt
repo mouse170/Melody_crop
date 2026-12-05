@@ -444,6 +444,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         exoPlayer.pause()
     }
 
+    fun pauseAllPlayback() {
+        exoPlayer.pause()
+        stopAudioPreview()
+    }
+
     fun updateYtDlp() {
         viewModelScope.launch {
             _banner.value = UiBannerState("正在檢查並更新 yt-dlp...")

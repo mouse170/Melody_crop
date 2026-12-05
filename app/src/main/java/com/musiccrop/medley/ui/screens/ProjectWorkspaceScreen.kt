@@ -21,6 +21,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddLink
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -830,6 +832,8 @@ private fun MatchedSegmentCard(
             segment.videoStartMs.toFloat().coerceIn(0f, safeDur)..segment.videoEndMs.toFloat().coerceIn(0f, safeDur)
         )
     }
+    // Safety lock guard: disabled by default so vertical scrolling never shifts trim handles accidentally
+    var isRangeUnlocked by remember(segment.id) { mutableStateOf(false) }
 
     val liveStartMs = range.start.toLong()
     val liveEndMs = range.endInclusive.toLong()
@@ -985,13 +989,33 @@ private fun MatchedSegmentCard(
             }
 
             Spacer(Modifier.height(6.dp))
-            Text(
-                text = "替換區間即時微調：影片 ${formatMs(liveStartMs)}–${formatMs(liveEndMs)}（共 ${String.format(Locale.US, "%.1f", liveDurSec)} 秒，對應原曲 ${formatMs(liveSongStartMs)}–${formatMs(liveSongEndMs)}）",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (isRangeUnlocked) {
+                        "已解鎖拖曳：影片 ${formatMs(liveStartMs)}–${formatMs(liveEndMs)} (${String.format(Locale.US, "%.1f", liveDurSec)}s)"
+                    } else {
+                        "區間已鎖定防誤滑（${formatMs(liveStartMs)}–${formatMs(liveEndMs)}）"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isRangeUnlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { isRangeUnlocked = !isRangeUnlocked }) {
+                    Icon(
+                        imageVector = if (isRangeUnlocked) Icons.Default.LockOpen else Icons.Default.Lock,
+                        contentDescription = null
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (isRangeUnlocked) "鎖定" else "解鎖調整")
+                }
+            }
             RangeSlider(
                 value = range,
+                enabled = isRangeUnlocked,
                 onValueChange = { updated ->
                     val minSpan = 1000f
                     val s = updated.start
