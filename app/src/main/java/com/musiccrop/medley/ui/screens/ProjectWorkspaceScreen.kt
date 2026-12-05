@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddLink
@@ -27,13 +28,13 @@ import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,13 +42,18 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -398,39 +404,70 @@ private fun PreviewAndTuneTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Embedded ExoPlayer Video Preview + 3-way audio preview switch + Export
+        // Embedded ExoPlayer Video Preview + 3-way audio preview SegmentedButton + Export
         item {
             VideoPreviewPlayer(exoPlayer = viewModel.exoPlayer)
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FilterChip(
+            Spacer(Modifier.height(10.dp))
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
                     selected = previewMode == PreviewVideoMode.ORIGINAL,
                     onClick = {
                         project?.videoFilePath?.let { viewModel.playOriginalVideo(it) }
                     },
                     enabled = !project?.videoFilePath.isNullOrBlank() && !isRendering,
-                    label = { Text("原影片", maxLines = 1, softWrap = false) },
-                    modifier = Modifier.weight(1f)
-                )
-                FilterChip(
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
+                    icon = {}
+                ) {
+                    Text(
+                        text = "原影片",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                SegmentedButton(
                     selected = previewMode == PreviewVideoMode.REPLACED,
                     onClick = { project?.let { viewModel.renderPreviewVideo(it.id, dualTrackSyncCheck = false) } },
                     enabled = project != null && validSegments.any { it.enabled } && !isRendering,
-                    label = { Text("純換音預覽", maxLines = 1, softWrap = false) },
-                    modifier = Modifier.weight(1f)
-                )
-                FilterChip(
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
+                    icon = {}
+                ) {
+                    Text(
+                        text = "純換音",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                SegmentedButton(
                     selected = previewMode == PreviewVideoMode.DUAL_TRACK_SYNC,
                     onClick = { project?.let { viewModel.renderPreviewVideo(it.id, dualTrackSyncCheck = true) } },
                     enabled = project != null && validSegments.any { it.enabled } && !isRendering,
-                    label = { Text("雙軌對拍確認", maxLines = 1, softWrap = false) },
-                    modifier = Modifier.weight(1f)
-                )
+                    shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
+                    icon = {}
+                ) {
+                    Text(
+                        text = "雙軌對拍",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = when (previewMode) {
+                    PreviewVideoMode.ORIGINAL -> "目前預覽：原始拍攝影片聲音"
+                    PreviewVideoMode.REPLACED -> "目前預覽：僅播放替換後的乾淨音樂"
+                    PreviewVideoMode.DUAL_TRACK_SYNC -> "目前預覽：雙軌對拍（同時播放原錄影聲 + 乾淨音樂確認對齊）"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
             Button(
                 onClick = { project?.let { viewModel.exportVideoToGallery(it.id) } },
                 enabled = project != null && validSegments.any { it.enabled } && !isRendering,
@@ -601,10 +638,15 @@ private fun PreviewAndTuneTab(
                         val tailEnd = seg.effectiveSongStartMs + segDurMs
                         val tailStart = (tailEnd - edgeDurMs).coerceAtLeast(headStart)
 
+                        val otherSegments = validSegments
+                            .filter { it.id != seg.id && it.enabled }
+                            .map { it to (trackMap[it.referenceTrackId]?.title ?: "其他歌曲") }
+
                         MatchedSegmentCard(
                             segment = seg,
                             songTitle = track?.title ?: "未知歌曲",
                             videoDurationMs = project?.videoDurationMs ?: seg.videoEndMs,
+                            otherEnabledSegments = otherSegments,
                             isPlayingHead = activeAudioTag == headTag,
                             isPlayingTail = activeAudioTag == tailTag,
                             onPreviewHead = {
@@ -772,6 +814,7 @@ private fun MatchedSegmentCard(
     segment: MatchedSegmentEntity,
     songTitle: String,
     videoDurationMs: Long,
+    otherEnabledSegments: List<Pair<MatchedSegmentEntity, String>>,
     isPlayingHead: Boolean,
     isPlayingTail: Boolean,
     onPreviewHead: () -> Unit,
@@ -788,6 +831,28 @@ private fun MatchedSegmentCard(
         )
     }
 
+    val liveStartMs = range.start.toLong()
+    val liveEndMs = range.endInclusive.toLong()
+    val liveDurSec = (liveEndMs - liveStartMs) / 1000.0
+    val deltaStartMs = liveStartMs - segment.videoStartMs
+    val liveSongStartMs = (segment.effectiveSongStartMs + deltaStartMs).coerceAtLeast(0L)
+    val liveSongEndMs = liveSongStartMs + (liveEndMs - liveStartMs)
+
+    val liveOverlaps = if (segment.enabled) {
+        otherEnabledSegments.mapNotNull { (other, otherTitle) ->
+            val ovStart = maxOf(liveStartMs, other.videoStartMs)
+            val ovEnd = minOf(liveEndMs, other.videoEndMs)
+            if (ovEnd - ovStart > 50L) {
+                val ovSec = (ovEnd - ovStart) / 1000.0
+                "與「$otherTitle」重疊 ${String.format(Locale.US, "%.1f", ovSec)} 秒（${formatMs(ovStart)}–${formatMs(ovEnd)}）"
+            } else {
+                null
+            }
+        }
+    } else {
+        emptyList()
+    }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -801,14 +866,48 @@ private fun MatchedSegmentCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(songTitle, style = MaterialTheme.typography.titleSmall, maxLines = 1)
                     val confPct = (segment.confidence * 100).toInt()
-                    val songEndMs = segment.effectiveSongStartMs + (segment.videoEndMs - segment.videoStartMs)
                     Text(
-                        text = "影片 ${formatMs(segment.videoStartMs)}–${formatMs(segment.videoEndMs)}  →  原曲 ${formatMs(segment.effectiveSongStartMs)}–${formatMs(songEndMs)}  |  信心度 $confPct%",
+                        text = "影片 ${formatMs(liveStartMs)}–${formatMs(liveEndMs)} (${String.format(Locale.US, "%.1f", liveDurSec)}s)  →  原曲 ${formatMs(liveSongStartMs)}–${formatMs(liveSongEndMs)}  |  信心度 $confPct%",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
                 Switch(checked = segment.enabled, onCheckedChange = onToggleEnabled)
+            }
+
+            if (liveOverlaps.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Column {
+                            Text(
+                                text = "偵測到音樂片段時間重疊（將會雙曲混音）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            liveOverlaps.forEach { msg ->
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -887,7 +986,7 @@ private fun MatchedSegmentCard(
 
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "替換區間微調（拖曳自動鎖定對拍）：",
+                text = "替換區間即時微調：影片 ${formatMs(liveStartMs)}–${formatMs(liveEndMs)}（共 ${String.format(Locale.US, "%.1f", liveDurSec)} 秒，對應原曲 ${formatMs(liveSongStartMs)}–${formatMs(liveSongEndMs)}）",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

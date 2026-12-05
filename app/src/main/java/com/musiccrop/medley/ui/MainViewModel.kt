@@ -65,6 +65,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pendingSharedUrl = MutableStateFlow<String?>(null)
     val pendingSharedUrl: StateFlow<String?> = _pendingSharedUrl.asStateFlow()
 
+    private val _pendingSharedVideoUri = MutableStateFlow<Uri?>(null)
+    val pendingSharedVideoUri: StateFlow<Uri?> = _pendingSharedVideoUri.asStateFlow()
+
     private val _banner = MutableStateFlow(UiBannerState())
     val banner: StateFlow<UiBannerState> = _banner.asStateFlow()
 
@@ -96,6 +99,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissPendingSharedUrl() {
         _pendingSharedUrl.value = null
+    }
+
+    fun onIncomingSharedVideo(uri: Uri?) {
+        if (uri != null) _pendingSharedVideoUri.value = uri
+    }
+
+    fun dismissPendingSharedVideo() {
+        _pendingSharedVideoUri.value = null
     }
 
     fun clearBanner() {

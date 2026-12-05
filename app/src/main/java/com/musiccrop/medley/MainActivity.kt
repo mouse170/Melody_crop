@@ -1,6 +1,8 @@
 package com.musiccrop.medley
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -47,6 +49,7 @@ class MainActivity : ComponentActivity() {
                 val snackbarHostState = remember { SnackbarHostState() }
                 val banner by viewModel.banner.collectAsState()
                 val pendingSharedUrl by viewModel.pendingSharedUrl.collectAsState()
+                val pendingSharedVideoUri by viewModel.pendingSharedVideoUri.collectAsState()
                 val projects by viewModel.projects.collectAsState()
 
                 LaunchedEffect(banner.message) {
@@ -138,6 +141,52 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 }
+
+                // Dialog triggered when a recorded video is shared from Gallery / Files into MedleyCrop
+                if (pendingSharedVideoUri != null) {
+                    val sharedUri = pendingSharedVideoUri!!
+                    AlertDialog(
+                        onDismissRequest = { viewModel.dismissPendingSharedVideo() },
+                        title = { Text("收到分享影片") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("選擇要匯入此影片的換音專案：", style = MaterialTheme.typography.labelMedium)
+                                projects.take(5).forEach { project ->
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.dismissPendingSharedVideo()
+                                            viewModel.importLocalVideo(project.id, sharedUri)
+                                            navController.navigate("workspace/${project.id}") {
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(project.name)
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    viewModel.dismissPendingSharedVideo()
+                                    viewModel.createProject("新影片換音專案") { newId ->
+                                        viewModel.importLocalVideo(newId, sharedUri)
+                                        navController.navigate("workspace/$newId")
+                                    }
+                                }
+                            ) {
+                                Text("建立新專案並匯入")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { viewModel.dismissPendingSharedVideo() }) {
+                                Text("取消")
+                            }
+                        }
+                    )
+                }
             }
         }
     }
@@ -148,9 +197,22 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleShareIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-            viewModel.onIncomingSharedText(sharedText)
+        if (intent?.action != Intent.ACTION_SEND) return
+        val mime = intent.type.orEmpty()
+        when {
+            mime.startsWith("text/") -> {
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                viewModel.onIncomingSharedText(sharedText)
+            }
+            mime.startsWith("video/") -> {
+                val videoUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                viewModel.onIncomingSharedVideo(videoUri)
+            }
         }
     }
 }
