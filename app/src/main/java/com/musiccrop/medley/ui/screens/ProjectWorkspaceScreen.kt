@@ -105,6 +105,12 @@ fun ProjectWorkspaceScreen(
         if (uri != null) viewModel.importLocalVideo(projectId, uri)
     }
 
+    val localReferencePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        uris.forEach { uri -> viewModel.addLocalReferenceMedia(projectId, uri) }
+    }
+
     // Load original video into player when opening workspace if no preview exists yet
     LaunchedEffect(project?.videoFilePath) {
         val videoPath = project?.videoFilePath
@@ -164,6 +170,7 @@ fun ProjectWorkspaceScreen(
                         )
                     },
                     onAddUrl = { showAddUrlDialog = true },
+                    onPickLocalRef = { localReferencePicker.launch(arrayOf("video/*", "audio/*")) },
                     onRetryTrack = { viewModel.retryTrackDownload(it) },
                     onDeleteTrack = { viewModel.deleteTrack(it) },
                     onRunMatch = {
@@ -222,6 +229,7 @@ private fun SetupTab(
     tracks: List<ReferenceTrackEntity>,
     onPickVideo: () -> Unit,
     onAddUrl: () -> Unit,
+    onPickLocalRef: () -> Unit,
     onRetryTrack: (Long) -> Unit,
     onDeleteTrack: (ReferenceTrackEntity) -> Unit,
     onRunMatch: () -> Unit
@@ -268,22 +276,33 @@ private fun SetupTab(
             }
         }
 
-        // Step 2: Reference songs header & action
+        // Step 2: Reference songs header & actions (URL + Local Video/Audio)
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "步驟二：已知歌曲清單（支援多首串燒）",
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f)
+                    style = MaterialTheme.typography.titleSmall
                 )
-                TextButton(onClick = onAddUrl) {
-                    Icon(Icons.Default.AddLink, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("貼連結", maxLines = 1, softWrap = false)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onAddUrl,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.AddLink, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("貼連結", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = onPickLocalRef,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Movie, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("本地影片/音檔", maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
@@ -291,7 +310,7 @@ private fun SetupTab(
         if (tracks.isEmpty()) {
             item {
                 Text(
-                    text = "請貼上 YouTube／Instagram 歌曲連結，或直接從 YouTube／IG App 點擊「分享 → MedleyCrop」。",
+                    text = "請貼上 YouTube／YT Music／IG 連結、從相簿選擇本地影片/音檔，或從其他 App 點擊「分享 → MedleyCrop」。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -101,6 +101,26 @@ class MedleyRepository(private val db: MedleyDatabase) {
         return trackId to false
     }
 
+    suspend fun addLocalReferenceTrack(
+        projectId: Long,
+        title: String,
+        localAudioPath: String,
+        durationMs: Long
+    ): Long {
+        return db.referenceTrackDao().insert(
+            ReferenceTrackEntity(
+                projectId = projectId,
+                sourceUrl = "local://${File(localAudioPath).name}",
+                platform = "LOCAL",
+                title = title,
+                localAudioPath = localAudioPath,
+                durationMs = durationMs,
+                status = TrackStatus.READY,
+                errorMessage = null
+            )
+        )
+    }
+
     suspend fun updateTrack(track: ReferenceTrackEntity) {
         db.referenceTrackDao().update(track)
     }

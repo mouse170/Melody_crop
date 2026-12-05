@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -22,7 +23,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavType
@@ -94,6 +97,7 @@ class MainActivity : ComponentActivity() {
                 // Dialog triggered when a YouTube or Instagram link is shared into MedleyCrop
                 if (!pendingSharedUrl.isNullOrBlank()) {
                     val sharedText = pendingSharedUrl.orEmpty()
+                    var newProjectName by remember(sharedText) { mutableStateOf("") }
                     AlertDialog(
                         onDismissRequest = { viewModel.dismissPendingSharedUrl() },
                         title = { Text("收到已知歌曲連結") },
@@ -103,30 +107,41 @@ class MainActivity : ComponentActivity() {
                                     text = sharedText,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 3
+                                    maxLines = 2
                                 )
-                                Text("選擇要加入的影片換音專案：", style = MaterialTheme.typography.labelMedium)
-                                projects.take(5).forEach { project ->
-                                    OutlinedButton(
-                                        onClick = {
-                                            viewModel.dismissPendingSharedUrl()
-                                            viewModel.addReferenceUrlAndDownload(project.id, sharedText)
-                                            navController.navigate("workspace/${project.id}") {
-                                                launchSingleTop = true
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(project.name)
+                                if (projects.isNotEmpty()) {
+                                    Text("加入現有專案：", style = MaterialTheme.typography.labelMedium)
+                                    projects.take(4).forEach { project ->
+                                        OutlinedButton(
+                                            onClick = {
+                                                viewModel.dismissPendingSharedUrl()
+                                                viewModel.addReferenceUrlAndDownload(project.id, sharedText)
+                                                navController.navigate("workspace/${project.id}") {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(project.name)
+                                        }
                                     }
                                 }
+                                OutlinedTextField(
+                                    value = newProjectName,
+                                    onValueChange = { newProjectName = it },
+                                    label = { Text("或輸入新專案名稱") },
+                                    placeholder = { Text("新影片換音專案") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         },
                         confirmButton = {
                             TextButton(
                                 onClick = {
+                                    val finalName = newProjectName.trim().ifBlank { "新影片換音專案" }
                                     viewModel.dismissPendingSharedUrl()
-                                    viewModel.createProject("新影片換音專案") { newId ->
+                                    viewModel.createProject(finalName) { newId ->
                                         viewModel.addReferenceUrlAndDownload(newId, sharedText)
                                         navController.navigate("workspace/$newId")
                                     }
@@ -146,33 +161,45 @@ class MainActivity : ComponentActivity() {
                 // Dialog triggered when a recorded video is shared from Gallery / Files into MedleyCrop
                 if (pendingSharedVideoUri != null) {
                     val sharedUri = pendingSharedVideoUri!!
+                    var newProjectName by remember(sharedUri) { mutableStateOf("") }
                     AlertDialog(
                         onDismissRequest = { viewModel.dismissPendingSharedVideo() },
                         title = { Text("收到分享影片") },
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("選擇要匯入此影片的換音專案：", style = MaterialTheme.typography.labelMedium)
-                                projects.take(5).forEach { project ->
-                                    OutlinedButton(
-                                        onClick = {
-                                            viewModel.dismissPendingSharedVideo()
-                                            viewModel.importLocalVideo(project.id, sharedUri)
-                                            navController.navigate("workspace/${project.id}") {
-                                                launchSingleTop = true
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(project.name)
+                                if (projects.isNotEmpty()) {
+                                    Text("匯入現有專案：", style = MaterialTheme.typography.labelMedium)
+                                    projects.take(4).forEach { project ->
+                                        OutlinedButton(
+                                            onClick = {
+                                                viewModel.dismissPendingSharedVideo()
+                                                viewModel.importLocalVideo(project.id, sharedUri)
+                                                navController.navigate("workspace/${project.id}") {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(project.name)
+                                        }
                                     }
                                 }
+                                OutlinedTextField(
+                                    value = newProjectName,
+                                    onValueChange = { newProjectName = it },
+                                    label = { Text("或輸入新專案名稱") },
+                                    placeholder = { Text("新影片換音專案") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         },
                         confirmButton = {
                             TextButton(
                                 onClick = {
+                                    val finalName = newProjectName.trim().ifBlank { "新影片換音專案" }
                                     viewModel.dismissPendingSharedVideo()
-                                    viewModel.createProject("新影片換音專案") { newId ->
+                                    viewModel.createProject(finalName) { newId ->
                                         viewModel.importLocalVideo(newId, sharedUri)
                                         navController.navigate("workspace/$newId")
                                     }

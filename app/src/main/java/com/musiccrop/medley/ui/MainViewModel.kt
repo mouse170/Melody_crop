@@ -229,6 +229,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Imports a local video or audio file from device storage as a clean reference song.
+     */
+    fun addLocalReferenceMedia(projectId: Long, sourceUri: Uri) {
+        viewModelScope.launch {
+            _banner.value = UiBannerState("正在匯入本機影片／音樂作為比對音源...")
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val displayName = resolveDisplayName(sourceUri) ?: "local_media.mp4"
+                    val ext = displayName.substringAfterLast('.', "mp4").lowercase()
+                    val title = displayName.substringBeforeLast('.').ifBlank { displayName }
+                    val refDir = File(app.downloadManager.downloadsDir, "local_${System.currentTimeMillis()}").apply {
+                        mkdirs()
+                    }
+                    val targetFile = File(refDir, "audio.$ext")
+                    app.contentResolver.openInputStream(sourceUri)?.use { input ->
+                        targetFile.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                    } ?: error("無法讀取所選本機檔案")
+
+                    val durationMs = readDurationMs(targetFile.absolutePath)
+                    Triple(title, targetFile.absolutePath, durationMs)
+                }
+            }
+            if (result.isSuccess) {
+                val (title, path, durationMs) = result.getOrThrow()
+                repo.addLocalReferenceTrack(projectId, title, path, durationMs)
+                _banner.value = UiBannerState("已匯入本機比對音源：$title")
+            } else {
+                _banner.value = UiBannerState(
+                    "匯入本機音源失敗：${result.exceptionOrNull()?.message}",
+                    isError = true
+                )
+            }
+        }
+    }
+
     fun retryTrackDownload(trackId: Long) {
         enqueueDownloadWorker(trackId)
         _banner.value = UiBannerState("已重新開始下載音源")
