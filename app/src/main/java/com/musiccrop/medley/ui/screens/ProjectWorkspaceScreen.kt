@@ -393,6 +393,12 @@ private fun PreviewAndTuneTab(
     val validSegments = remember(segments) {
         segments.filter { it.confidence >= 0.50f }.sortedBy { it.videoStartMs }
     }
+    val isSingleSongMode = remember(validSegments) {
+        validSegments.isNotEmpty() && validSegments.map { it.referenceTrackId }.distinct().size == 1
+    }
+    val singleSongTitle = if (isSingleSongMode) {
+        trackMap[validSegments.first().referenceTrackId]?.title ?: "單曲音軌"
+    } else null
     val previewMode by viewModel.previewMode.collectAsState()
     val activeAudioTag by viewModel.activeAudioPreviewTag.collectAsState()
     val videoDurationMs = project?.videoDurationMs ?: (validSegments.maxOfOrNull { it.videoEndMs } ?: 0L)
@@ -516,7 +522,7 @@ private fun PreviewAndTuneTab(
             }
         }
 
-        // Audio replacement mode card (default: 100% replace original recorded sound)
+        // Audio replacement mode card (compact when single-song mode)
         if (project != null) {
             item {
                 val isFullReplace = project.ambientRetentionRatio <= 0.001f && !project.keepOriginalOnUnmatched
@@ -525,6 +531,16 @@ private fun PreviewAndTuneTab(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
+                        if (isSingleSongMode && singleSongTitle != null) {
+                            Text(
+                                text = "單曲模式：$singleSongTitle（共 ${validSegments.size} 段，請專注調整時間）",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -532,14 +548,16 @@ private fun PreviewAndTuneTab(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "完全取代原錄製聲音（100% 靜音現場音）",
+                                    text = if (isSingleSongMode) "100% 靜音原影片聲音" else "完全取代原錄製聲音（100% 靜音現場音）",
                                     style = MaterialTheme.typography.titleSmall
                                 )
-                                Text(
-                                    text = "僅輸出對齊後的 YouTube／IG 乾淨多首音源",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                if (!isSingleSongMode) {
+                                    Text(
+                                        text = "僅輸出對齊後的 YouTube／IG 乾淨多首音源",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                             Switch(
                                 checked = isFullReplace,
@@ -640,13 +658,16 @@ private fun PreviewAndTuneTab(
                         val tailEnd = seg.effectiveSongStartMs + segDurMs
                         val tailStart = (tailEnd - edgeDurMs).coerceAtLeast(headStart)
 
+                        val segIndex = validSegments.indexOfFirst { it.id == seg.id }.coerceAtLeast(0) + 1
                         val otherSegments = validSegments
                             .filter { it.id != seg.id && it.enabled }
                             .map { it to (trackMap[it.referenceTrackId]?.title ?: "其他歌曲") }
 
                         MatchedSegmentCard(
                             segment = seg,
+                            segmentIndex = segIndex,
                             songTitle = track?.title ?: "未知歌曲",
+                            isSingleSongMode = isSingleSongMode,
                             videoDurationMs = project?.videoDurationMs ?: seg.videoEndMs,
                             otherEnabledSegments = otherSegments,
                             isPlayingHead = activeAudioTag == headTag,
@@ -666,6 +687,20 @@ private fun PreviewAndTuneTab(
                                     clipStartMs = tailStart,
                                     clipEndMs = tailEnd
                                 )
+                            },
+                            onAutoPreviewEdge = { clipStart, clipEnd, isTail ->
+                                val tag = if (isTail) tailTag else headTag
+                                viewModel.stopAudioPreview()
+                                viewModel.toggleSegmentEdgePreview(
+                                    tag = tag,
+                                    audioFilePath = track?.localAudioPath,
+                                    clipStartMs = clipStart,
+                                    clipEndMs = clipEnd
+                                )
+                            },
+                            onOverlapBlocked = {
+                                viewModel.stopAudioPreview()
+                                viewModel.showWarningBanner("偵測到片段重疊，請先調整解決重疊後再試聽")
                             },
                             onToggleEnabled = { viewModel.toggleSegmentEnabled(seg, it) },
                             onNudgeOffset = { delta -> viewModel.nudgeSegmentOffset(seg, delta) },
@@ -814,13 +849,17 @@ private fun SilentGapCard(
 @Composable
 private fun MatchedSegmentCard(
     segment: MatchedSegmentEntity,
+    segmentIndex: Int,
     songTitle: String,
+    isSingleSongMode: Boolean,
     videoDurationMs: Long,
     otherEnabledSegments: List<Pair<MatchedSegmentEntity, String>>,
     isPlayingHead: Boolean,
     isPlayingTail: Boolean,
     onPreviewHead: () -> Unit,
     onPreviewTail: () -> Unit,
+    onAutoPreviewEdge: (clipStartMs: Long, clipEndMs: Long, isTail: Boolean) -> Unit,
+    onOverlapBlocked: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onNudgeOffset: (Long) -> Unit,
     onResetOffset: () -> Unit,
@@ -868,15 +907,26 @@ private fun MatchedSegmentCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(songTitle, style = MaterialTheme.typography.titleSmall, maxLines = 1)
-                    val confPct = (segment.confidence * 100).toInt()
                     Text(
-                        text = "影片 ${formatMs(liveStartMs)}–${formatMs(liveEndMs)} (${String.format(Locale.US, "%.1f", liveDurSec)}s)  →  原曲 ${formatMs(liveSongStartMs)}–${formatMs(liveSongEndMs)}  |  信心度 $confPct%",
+                        text = if (isSingleSongMode) "片段 #$segmentIndex" else songTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1
+                    )
+                    val confPct = (segment.confidence * 100).toInt()
+                    val summaryText = if (isSingleSongMode) {
+                        "影片 ${formatMs(liveStartMs)}–${formatMs(liveEndMs)} (${String.format(Locale.US, "%.1f", liveDurSec)}s) → 原曲 ${formatMs(liveSongStartMs)}–${formatMs(liveSongEndMs)}"
+                    } else {
+                        "影片 ${formatMs(liveStartMs)}–${formatMs(liveEndMs)} (${String.format(Locale.US, "%.1f", liveDurSec)}s)  →  原曲 ${formatMs(liveSongStartMs)}–${formatMs(liveSongEndMs)}  |  信心度 $confPct%"
+                    }
+                    Text(
+                        text = summaryText,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
-                Switch(checked = segment.enabled, onCheckedChange = onToggleEnabled)
+                if (!isSingleSongMode || otherEnabledSegments.isNotEmpty()) {
+                    Switch(checked = segment.enabled, onCheckedChange = onToggleEnabled)
+                }
             }
 
             if (liveOverlaps.isNotEmpty()) {
@@ -916,13 +966,15 @@ private fun MatchedSegmentCard(
 
             Spacer(Modifier.height(8.dp))
 
-            // Head / Tail audio edge preview buttons
+            // Head / Tail audio edge preview buttons (blocked when overlapping)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
-                    onClick = onPreviewHead,
+                    onClick = {
+                        if (liveOverlaps.isNotEmpty()) onOverlapBlocked() else onPreviewHead()
+                    },
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
@@ -938,7 +990,9 @@ private fun MatchedSegmentCard(
                     )
                 }
                 OutlinedButton(
-                    onClick = onPreviewTail,
+                    onClick = {
+                        if (liveOverlaps.isNotEmpty()) onOverlapBlocked() else onPreviewTail()
+                    },
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
@@ -1023,7 +1077,29 @@ private fun MatchedSegmentCard(
                     range = s.coerceAtMost((e - minSpan).coerceAtLeast(0f))..e
                 },
                 onValueChangeFinished = {
-                    onRangeChanged(range.start.toLong(), range.endInclusive.toLong())
+                    val newStart = range.start.toLong()
+                    val newEnd = range.endInclusive.toLong()
+                    val oldStart = segment.videoStartMs
+                    val oldEnd = segment.videoEndMs
+                    onRangeChanged(newStart, newEnd)
+
+                    val hasOverlapAfterDrag = segment.enabled && otherEnabledSegments.any { (other, _) ->
+                        minOf(newEnd, other.videoEndMs) - maxOf(newStart, other.videoStartMs) > 50L
+                    }
+                    if (hasOverlapAfterDrag) {
+                        onOverlapBlocked()
+                    } else {
+                        val newDur = (newEnd - newStart).coerceAtLeast(500L)
+                        val edgeDur = minOf(3500L, newDur)
+                        val newSongStart = (segment.effectiveSongStartMs + (newStart - oldStart)).coerceAtLeast(0L)
+                        val newSongEnd = newSongStart + newDur
+                        val movedTailMore = kotlin.math.abs(newEnd - oldEnd) > kotlin.math.abs(newStart - oldStart)
+                        if (movedTailMore) {
+                            onAutoPreviewEdge((newSongEnd - edgeDur).coerceAtLeast(newSongStart), newSongEnd, true)
+                        } else {
+                            onAutoPreviewEdge(newSongStart, newSongStart + edgeDur, false)
+                        }
+                    }
                 },
                 valueRange = 0f..safeDur
             )

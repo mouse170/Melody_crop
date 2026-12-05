@@ -1,6 +1,7 @@
 package com.musiccrop.medley.ui
 
 import android.app.Application
+import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -118,6 +119,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastExportedPath = MutableStateFlow<String?>(null)
     val lastExportedPath: StateFlow<String?> = _lastExportedPath.asStateFlow()
 
+    private val prefs = application.getSharedPreferences("medley_prefs", Context.MODE_PRIVATE)
+
+    private val _isDarkTheme = MutableStateFlow(prefs.getBoolean("is_dark_theme", true))
+    val isDarkTheme: StateFlow<Boolean> = _isDarkTheme.asStateFlow()
+
     private val _hasCookies = MutableStateFlow(app.downloadManager.hasCookies())
     val hasCookies: StateFlow<Boolean> = _hasCookies.asStateFlow()
 
@@ -139,6 +145,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissPendingSharedVideo() {
         _pendingSharedVideoUri.value = null
+    }
+
+    fun setDarkTheme(isDark: Boolean) {
+        _isDarkTheme.value = isDark
+        prefs.edit().putBoolean("is_dark_theme", isDark).apply()
+    }
+
+    fun showWarningBanner(message: String) {
+        _banner.value = UiBannerState(message = message, isError = true)
     }
 
     fun clearBanner() {

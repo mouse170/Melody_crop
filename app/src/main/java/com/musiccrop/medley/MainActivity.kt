@@ -44,7 +44,8 @@ class MainActivity : ComponentActivity() {
         handleShareIntent(intent)
 
         setContent {
-            MedleyCropTheme {
+            val isDarkTheme by viewModel.isDarkTheme.collectAsState()
+            MedleyCropTheme(darkTheme = isDarkTheme) {
                 val navController = rememberNavController()
                 val snackbarHostState = remember { SnackbarHostState() }
                 val banner by viewModel.banner.collectAsState()

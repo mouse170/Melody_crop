@@ -30,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -56,6 +57,7 @@ fun ProjectListScreen(
 ) {
     val projects by viewModel.projects.collectAsState()
     val hasCookies by viewModel.hasCookies.collectAsState()
+    val isDarkTheme by viewModel.isDarkTheme.collectAsState()
     val downloadedSongs by viewModel.downloadedSongs.collectAsState()
     var showCreateDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
@@ -161,6 +163,24 @@ fun ProjectListScreen(
             title = { Text("選項與儲存空間管理") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("亮色／深色主題", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = if (isDarkTheme) "目前：深色工作室主題" else "目前：亮色日間主題",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = !isDarkTheme,
+                            onCheckedChange = { lightMode -> viewModel.setDarkTheme(!lightMode) }
+                        )
+                    }
                     OutlinedButton(
                         onClick = {
                             showSettingsDialog = false
