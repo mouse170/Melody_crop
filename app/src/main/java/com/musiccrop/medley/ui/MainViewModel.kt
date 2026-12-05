@@ -7,6 +7,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
@@ -31,6 +32,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+enum class PreviewVideoMode {
+    ORIGINAL,
+    REPLACED,
+    DUAL_TRACK_SYNC
+}
+
 data class UiBannerState(
     val message: String? = null,
     val isError: Boolean = false
@@ -42,6 +49,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = app.repository
     private val workManager = WorkManager.getInstance(application)
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(application).build()
+    private val audioPreviewPlayer: ExoPlayer = ExoPlayer.Builder(application).build().apply {
+        addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+                    _activeAudioPreviewTag.value = null
+                }
+            }
+        })
+    }
 
     val projects: StateFlow<List<VideoProjectEntity>> = repo.observeAllProjects()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -57,6 +73,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _previewVideoPath = MutableStateFlow<String?>(null)
     val previewVideoPath: StateFlow<String?> = _previewVideoPath.asStateFlow()
+
+    private val _previewMode = MutableStateFlow(PreviewVideoMode.ORIGINAL)
+    val previewMode: StateFlow<PreviewVideoMode> = _previewMode.asStateFlow()
+
+    private val _activeAudioPreviewTag = MutableStateFlow<String?>(null)
+    val activeAudioPreviewTag: StateFlow<String?> = _activeAudioPreviewTag.asStateFlow()
 
     private val _lastExportedPath = MutableStateFlow<String?>(null)
     val lastExportedPath: StateFlow<String?> = _lastExportedPath.asStateFlow()
@@ -240,12 +262,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun renderPreviewVideo(projectId: Long) {
-        enqueueExportWorker(projectId, isPreview = true) { path, _ ->
+    fun renderPreviewVideo(projectId: Long, dualTrackSyncCheck: Boolean = false) {
+        exoPlayer.pause()
+        stopAudioPreview()
+        enqueueExportWorker(projectId, isPreview = true, dualTrackSyncCheck = dualTrackSyncCheck) { path, _ ->
             _previewVideoPath.value = path
+            _previewMode.value = if (dualTrackSyncCheck) PreviewVideoMode.DUAL_TRACK_SYNC else PreviewVideoMode.REPLACED
             loadVideoIntoPlayer(path, autoPlay = true)
-            _banner.value = UiBannerState("預覽影片合成完成，已開始播放")
+            _banner.value = UiBannerState(
+                if (dualTrackSyncCheck) "雙軌對拍預覽完成（同時聽原錄音與乾淨音樂）" else "純換音預覽合成完成"
+            )
         }
+    }
+
+    fun playOriginalVideo(filePath: String) {
+        stopAudioPreview()
+        _previewMode.value = PreviewVideoMode.ORIGINAL
+        loadVideoIntoPlayer(filePath, autoPlay = true)
+    }
+
+    /**
+     * Plays a clipped 3.5-second preview of a matched segment's head or tail directly from
+     * its clean reference audio file so users can verify cut points immediately after nudging offsets.
+     */
+    fun toggleSegmentEdgePreview(
+        tag: String,
+        audioFilePath: String?,
+        clipStartMs: Long,
+        clipEndMs: Long
+    ) {
+        if (_activeAudioPreviewTag.value == tag) {
+            stopAudioPreview()
+            return
+        }
+        if (audioFilePath.isNullOrBlank() || !File(audioFilePath).exists()) {
+            _banner.value = UiBannerState("找不到歌曲本機音檔", isError = true)
+            return
+        }
+        val safeStart = clipStartMs.coerceAtLeast(0L)
+        val safeEnd = clipEndMs.coerceAtLeast(safeStart + 500L)
+
+        exoPlayer.pause()
+        audioPreviewPlayer.stop()
+        val mediaItem = MediaItem.Builder()
+            .setUri(Uri.fromFile(File(audioFilePath)))
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(safeStart)
+                    .setEndPositionMs(safeEnd)
+                    .build()
+            )
+            .build()
+        audioPreviewPlayer.setMediaItem(mediaItem)
+        audioPreviewPlayer.prepare()
+        audioPreviewPlayer.play()
+        _activeAudioPreviewTag.value = tag
+    }
+
+    fun stopAudioPreview() {
+        audioPreviewPlayer.stop()
+        _activeAudioPreviewTag.value = null
+    }
+
+    /**
+     * Extends a segment manually to fill an adjacent silent gap when the user chooses to do so.
+     */
+    fun extendSegmentIntoGap(
+        segment: MatchedSegmentEntity,
+        newVideoStartMs: Long,
+        newVideoEndMs: Long
+    ) {
+        updateSegmentVideoRange(segment, newVideoStartMs, newVideoEndMs)
     }
 
     fun exportVideoToGallery(projectId: Long) {
@@ -315,6 +402,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun enqueueExportWorker(
         projectId: Long,
         isPreview: Boolean,
+        dualTrackSyncCheck: Boolean = false,
         onSuccess: (outputPath: String, galleryUri: String) -> Unit
     ) {
         _isRendering.value = true
@@ -322,7 +410,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .setInputData(
                 workDataOf(
                     VideoExportWorker.KEY_PROJECT_ID to projectId,
-                    VideoExportWorker.KEY_IS_PREVIEW to isPreview
+                    VideoExportWorker.KEY_IS_PREVIEW to isPreview,
+                    VideoExportWorker.KEY_DUAL_TRACK_SYNC_CHECK to dualTrackSyncCheck
                 )
             )
             .build()
@@ -374,5 +463,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         exoPlayer.release()
+        audioPreviewPlayer.release()
     }
 }

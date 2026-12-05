@@ -25,12 +25,15 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +67,7 @@ import com.musiccrop.medley.data.local.VideoProjectEntity
 import com.musiccrop.medley.domain.model.MatchStatus
 import com.musiccrop.medley.domain.model.TrackStatus
 import com.musiccrop.medley.ui.MainViewModel
+import com.musiccrop.medley.ui.PreviewVideoMode
 import com.musiccrop.medley.ui.components.VideoPreviewPlayer
 import com.musiccrop.medley.ui.components.formatMs
 import java.io.File
@@ -378,7 +382,15 @@ private fun PreviewAndTuneTab(
     onShareFile: (String) -> Unit
 ) {
     val trackMap = remember(tracks) { tracks.associateBy { it.id } }
-    val validSegments = remember(segments) { segments.filter { it.confidence >= 0.50f } }
+    val validSegments = remember(segments) {
+        segments.filter { it.confidence >= 0.50f }.sortedBy { it.videoStartMs }
+    }
+    val previewMode by viewModel.previewMode.collectAsState()
+    val activeAudioTag by viewModel.activeAudioPreviewTag.collectAsState()
+    val videoDurationMs = project?.videoDurationMs ?: (validSegments.maxOfOrNull { it.videoEndMs } ?: 0L)
+    val timelineItems = remember(validSegments, videoDurationMs) {
+        buildTimelineDisplayItems(validSegments, videoDurationMs)
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -386,47 +398,55 @@ private fun PreviewAndTuneTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Embedded ExoPlayer Video Preview
+        // Embedded ExoPlayer Video Preview + 3-way audio preview switch + Export
         item {
             VideoPreviewPlayer(exoPlayer = viewModel.exoPlayer)
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                OutlinedButton(
+                FilterChip(
+                    selected = previewMode == PreviewVideoMode.ORIGINAL,
                     onClick = {
-                        project?.videoFilePath?.let { viewModel.loadVideoIntoPlayer(it, autoPlay = true) }
+                        project?.videoFilePath?.let { viewModel.playOriginalVideo(it) }
                     },
-                    enabled = !project?.videoFilePath.isNullOrBlank(),
+                    enabled = !project?.videoFilePath.isNullOrBlank() && !isRendering,
+                    label = { Text("原影片", maxLines = 1, softWrap = false) },
                     modifier = Modifier.weight(1f)
-                ) {
-                    Text("播原影片")
-                }
-                Button(
-                    onClick = { project?.let { viewModel.renderPreviewVideo(it.id) } },
+                )
+                FilterChip(
+                    selected = previewMode == PreviewVideoMode.REPLACED,
+                    onClick = { project?.let { viewModel.renderPreviewVideo(it.id, dualTrackSyncCheck = false) } },
                     enabled = project != null && validSegments.any { it.enabled } && !isRendering,
+                    label = { Text("純換音預覽", maxLines = 1, softWrap = false) },
                     modifier = Modifier.weight(1f)
-                ) {
-                    if (isRendering) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.height(16.dp).width(16.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text("合成預覽")
-                    }
-                }
-                Button(
-                    onClick = { project?.let { viewModel.exportVideoToGallery(it.id) } },
+                )
+                FilterChip(
+                    selected = previewMode == PreviewVideoMode.DUAL_TRACK_SYNC,
+                    onClick = { project?.let { viewModel.renderPreviewVideo(it.id, dualTrackSyncCheck = true) } },
                     enabled = project != null && validSegments.any { it.enabled } && !isRendering,
+                    label = { Text("雙軌對拍確認", maxLines = 1, softWrap = false) },
                     modifier = Modifier.weight(1f)
-                ) {
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Button(
+                onClick = { project?.let { viewModel.exportVideoToGallery(it.id) } },
+                enabled = project != null && validSegments.any { it.enabled } && !isRendering,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (isRendering) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.height(18.dp).width(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("無損畫質合成中...")
+                } else {
                     Icon(Icons.Default.SaveAlt, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("存至相簿")
+                    Spacer(Modifier.width(6.dp))
+                    Text("無損畫質匯出至相簿")
                 }
             }
         }
@@ -530,7 +550,7 @@ private fun PreviewAndTuneTab(
             }
         }
 
-        // Matched segments list (>= 50% confidence only)
+        // Matched segments + explicit Silent Gap items (>= 50% confidence only)
         if (validSegments.isEmpty()) {
             item {
                 Text(
@@ -540,17 +560,208 @@ private fun PreviewAndTuneTab(
                 )
             }
         } else {
-            items(validSegments, key = { it.id }) { seg ->
-                val track = trackMap[seg.referenceTrackId]
-                MatchedSegmentCard(
-                    segment = seg,
-                    songTitle = track?.title ?: "未知歌曲",
-                    videoDurationMs = project?.videoDurationMs ?: seg.videoEndMs,
-                    onToggleEnabled = { viewModel.toggleSegmentEnabled(seg, it) },
-                    onNudgeOffset = { delta -> viewModel.nudgeSegmentOffset(seg, delta) },
-                    onResetOffset = { viewModel.resetSegmentOffset(seg) },
-                    onRangeChanged = { s, e -> viewModel.updateSegmentVideoRange(seg, s, e) }
+            items(timelineItems, key = { it.key }) { item ->
+                when (item) {
+                    is TimelineDisplayItem.SilentGap -> {
+                        val prevTrack = item.prevSegment?.let { trackMap[it.referenceTrackId] }
+                        val nextTrack = item.nextSegment?.let { trackMap[it.referenceTrackId] }
+                        SilentGapCard(
+                            gap = item,
+                            prevSongTitle = prevTrack?.title,
+                            nextSongTitle = nextTrack?.title,
+                            prevTrackDurationMs = prevTrack?.durationMs ?: 0L,
+                            onExtendFromPrev = item.prevSegment?.let { prev ->
+                                {
+                                    val songRemain = ((prevTrack?.durationMs ?: Long.MAX_VALUE) -
+                                        (prev.effectiveSongStartMs + (prev.videoEndMs - prev.videoStartMs))).coerceAtLeast(0L)
+                                    val extMs = minOf(item.endMs - prev.videoEndMs, songRemain)
+                                    if (extMs > 0L) {
+                                        viewModel.extendSegmentIntoGap(prev, prev.videoStartMs, prev.videoEndMs + extMs)
+                                    }
+                                }
+                            },
+                            onExtendFromNext = item.nextSegment?.let { next ->
+                                {
+                                    val extMs = minOf(next.videoStartMs - item.startMs, next.effectiveSongStartMs)
+                                    if (extMs > 0L) {
+                                        viewModel.extendSegmentIntoGap(next, next.videoStartMs - extMs, next.videoEndMs)
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    is TimelineDisplayItem.Matched -> {
+                        val seg = item.segment
+                        val track = trackMap[seg.referenceTrackId]
+                        val segDurMs = (seg.videoEndMs - seg.videoStartMs).coerceAtLeast(500L)
+                        val headTag = "${seg.id}_head"
+                        val tailTag = "${seg.id}_tail"
+                        val edgeDurMs = minOf(3500L, segDurMs)
+                        val headStart = seg.effectiveSongStartMs
+                        val tailEnd = seg.effectiveSongStartMs + segDurMs
+                        val tailStart = (tailEnd - edgeDurMs).coerceAtLeast(headStart)
+
+                        MatchedSegmentCard(
+                            segment = seg,
+                            songTitle = track?.title ?: "未知歌曲",
+                            videoDurationMs = project?.videoDurationMs ?: seg.videoEndMs,
+                            isPlayingHead = activeAudioTag == headTag,
+                            isPlayingTail = activeAudioTag == tailTag,
+                            onPreviewHead = {
+                                viewModel.toggleSegmentEdgePreview(
+                                    tag = headTag,
+                                    audioFilePath = track?.localAudioPath,
+                                    clipStartMs = headStart,
+                                    clipEndMs = headStart + edgeDurMs
+                                )
+                            },
+                            onPreviewTail = {
+                                viewModel.toggleSegmentEdgePreview(
+                                    tag = tailTag,
+                                    audioFilePath = track?.localAudioPath,
+                                    clipStartMs = tailStart,
+                                    clipEndMs = tailEnd
+                                )
+                            },
+                            onToggleEnabled = { viewModel.toggleSegmentEnabled(seg, it) },
+                            onNudgeOffset = { delta -> viewModel.nudgeSegmentOffset(seg, delta) },
+                            onResetOffset = { viewModel.resetSegmentOffset(seg) },
+                            onRangeChanged = { s, e -> viewModel.updateSegmentVideoRange(seg, s, e) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private sealed class TimelineDisplayItem(val key: String) {
+    data class Matched(val segment: MatchedSegmentEntity) : TimelineDisplayItem("seg_${segment.id}")
+    data class SilentGap(
+        val startMs: Long,
+        val endMs: Long,
+        val prevSegment: MatchedSegmentEntity?,
+        val nextSegment: MatchedSegmentEntity?
+    ) : TimelineDisplayItem("gap_${startMs}_$endMs")
+}
+
+private fun buildTimelineDisplayItems(
+    segments: List<MatchedSegmentEntity>,
+    videoDurationMs: Long
+): List<TimelineDisplayItem> {
+    if (segments.isEmpty()) return emptyList()
+    val sorted = segments.sortedBy { it.videoStartMs }
+    val items = mutableListOf<TimelineDisplayItem>()
+    val minGapMs = 150L
+    var cursor = 0L
+
+    for (i in sorted.indices) {
+        val seg = sorted[i]
+        if (seg.videoStartMs - cursor >= minGapMs) {
+            items.add(
+                TimelineDisplayItem.SilentGap(
+                    startMs = cursor,
+                    endMs = seg.videoStartMs,
+                    prevSegment = if (i > 0) sorted[i - 1] else null,
+                    nextSegment = seg
                 )
+            )
+        }
+        items.add(TimelineDisplayItem.Matched(seg))
+        cursor = maxOf(cursor, seg.videoEndMs)
+    }
+
+    if (videoDurationMs - cursor >= minGapMs) {
+        items.add(
+            TimelineDisplayItem.SilentGap(
+                startMs = cursor,
+                endMs = videoDurationMs,
+                prevSegment = sorted.last(),
+                nextSegment = null
+            )
+        )
+    }
+
+    return items
+}
+
+@Composable
+private fun SilentGapCard(
+    gap: TimelineDisplayItem.SilentGap,
+    prevSongTitle: String?,
+    nextSongTitle: String?,
+    prevTrackDurationMs: Long,
+    onExtendFromPrev: (() -> Unit)?,
+    onExtendFromNext: (() -> Unit)?
+) {
+    val gapSec = (gap.endMs - gap.startMs) / 1000.0
+    val canExtendPrev = gap.prevSegment != null && onExtendFromPrev != null &&
+        ((prevTrackDurationMs <= 0L) ||
+            (gap.prevSegment.effectiveSongStartMs + (gap.prevSegment.videoEndMs - gap.prevSegment.videoStartMs) < prevTrackDurationMs))
+    val canExtendNext = gap.nextSegment != null && onExtendFromNext != null &&
+        gap.nextSegment.effectiveSongStartMs > 0L
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+        )
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.VolumeOff,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.tertiary
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "目前靜音／未覆蓋片段",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
+                    Text(
+                        text = "${formatMs(gap.startMs)} – ${formatMs(gap.endMs)}  (共 ${String.format(Locale.US, "%.1f", gapSec)} 秒)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (canExtendPrev || canExtendNext) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (canExtendPrev) {
+                        OutlinedButton(
+                            onClick = { onExtendFromPrev?.invoke() },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "延伸前曲${prevSongTitle?.take(6)?.let { "($it)" } ?: ""}",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    if (canExtendNext) {
+                        OutlinedButton(
+                            onClick = { onExtendFromNext?.invoke() },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "延伸後曲${nextSongTitle?.take(6)?.let { "($it)" } ?: ""}",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -561,6 +772,10 @@ private fun MatchedSegmentCard(
     segment: MatchedSegmentEntity,
     songTitle: String,
     videoDurationMs: Long,
+    isPlayingHead: Boolean,
+    isPlayingTail: Boolean,
+    onPreviewHead: () -> Unit,
+    onPreviewTail: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onNudgeOffset: (Long) -> Unit,
     onResetOffset: () -> Unit,
@@ -586,13 +801,55 @@ private fun MatchedSegmentCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(songTitle, style = MaterialTheme.typography.titleSmall, maxLines = 1)
                     val confPct = (segment.confidence * 100).toInt()
+                    val songEndMs = segment.effectiveSongStartMs + (segment.videoEndMs - segment.videoStartMs)
                     Text(
-                        text = "影片 ${formatMs(segment.videoStartMs)}–${formatMs(segment.videoEndMs)}  →  原曲 ${formatMs(segment.effectiveSongStartMs)}  |  信心度 $confPct%",
+                        text = "影片 ${formatMs(segment.videoStartMs)}–${formatMs(segment.videoEndMs)}  →  原曲 ${formatMs(segment.effectiveSongStartMs)}–${formatMs(songEndMs)}  |  信心度 $confPct%",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
                 Switch(checked = segment.enabled, onCheckedChange = onToggleEnabled)
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // Head / Tail audio edge preview buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onPreviewHead,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (isPlayingHead) Icons.Default.Stop else Icons.Default.PlayArrow,
+                        contentDescription = null
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (isPlayingHead) "停止預聽" else "預聽開頭 3.5s",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                OutlinedButton(
+                    onClick = onPreviewTail,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (isPlayingTail) Icons.Default.Stop else Icons.Default.PlayArrow,
+                        contentDescription = null
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (isPlayingTail) "停止預聽" else "預聽結尾 3.5s",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
 
             Spacer(Modifier.height(8.dp))

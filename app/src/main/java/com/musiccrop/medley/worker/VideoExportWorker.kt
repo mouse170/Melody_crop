@@ -26,6 +26,7 @@ class VideoExportWorker(
     override suspend fun doWork(): Result {
         val projectId = inputData.getLong(KEY_PROJECT_ID, -1L)
         val isPreview = inputData.getBoolean(KEY_IS_PREVIEW, false)
+        val dualTrackSyncCheck = inputData.getBoolean(KEY_DUAL_TRACK_SYNC_CHECK, false)
         if (projectId <= 0L) return Result.failure()
 
         val app = applicationContext as MedleyApplication
@@ -39,7 +40,11 @@ class VideoExportWorker(
         val segments = repo.getSegments(projectId)
         val tracks = repo.getTracks(projectId).associateBy { it.id }
 
-        val label = if (isPreview) "正在合成預覽影片（無損畫質）..." else "正在匯出換音影片至相簿..."
+        val label = when {
+            isPreview && dualTrackSyncCheck -> "正在合成雙軌對拍預覽（原錄音 + 乾淨音樂）..."
+            isPreview -> "正在合成預覽影片（無損畫質）..."
+            else -> "正在匯出換音影片至相簿..."
+        }
         setForeground(createForegroundInfo(label))
 
         val outDir = if (isPreview) app.downloadManager.previewsDir else app.downloadManager.exportsDir
@@ -62,7 +67,8 @@ class VideoExportWorker(
                 project = project,
                 segments = segments,
                 trackById = tracks,
-                outputMp4File = outputFile
+                outputMp4File = outputFile,
+                forceDualTrackSyncCheck = isPreview && dualTrackSyncCheck
             )
         } catch (t: Throwable) {
             return Result.failure(workDataOf(KEY_ERROR to (t.message ?: "參數建立失敗")))
@@ -118,6 +124,7 @@ class VideoExportWorker(
     companion object {
         const val KEY_PROJECT_ID = "project_id"
         const val KEY_IS_PREVIEW = "is_preview"
+        const val KEY_DUAL_TRACK_SYNC_CHECK = "dual_track_sync_check"
         const val KEY_OUTPUT_PATH = "output_path"
         const val KEY_GALLERY_URI = "gallery_uri"
         const val KEY_ERROR = "error"

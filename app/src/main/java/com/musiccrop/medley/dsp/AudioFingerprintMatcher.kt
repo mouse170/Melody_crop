@@ -434,17 +434,9 @@ class AudioFingerprintMatcher(
         // 5. Enforce domain rule: each song occupies only one contiguous region in the video
         //    (multiple different clips from the same song may sit consecutively, but a song
         //    never returns after another song has played).
-        val contiguous = enforceContiguousSongBlocks(filtered)
-        if (contiguous.isEmpty()) return emptyList()
-
-        // 6. Extend matched segments naturally along each reference song's timeline
-        //    so the entire video (0 .. durationMs) has continuous clean audio with no silent gaps.
-        val refDurationById = references.associate { it.trackId to it.durationMs }
-        return extendSegmentsToCoverVideo(
-            segments = contiguous,
-            videoDurationMs = videoFp.durationMs,
-            referenceDurationById = refDurationById
-        )
+        //    Keep exact detected boundaries without auto-extending across junctions so silent/unmatched
+        //    gaps remain visible and un-overwritten unless the user explicitly chooses to extend them.
+        return enforceContiguousSongBlocks(filtered)
     }
 
     /**

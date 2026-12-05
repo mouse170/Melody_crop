@@ -38,7 +38,8 @@ object FfmpegVideoDubBuilder {
         project: VideoProjectEntity,
         segments: List<MatchedSegmentEntity>,
         trackById: Map<Long, ReferenceTrackEntity>,
-        outputMp4File: File
+        outputMp4File: File,
+        forceDualTrackSyncCheck: Boolean = false
     ): List<String> {
         val activeSegments = segments
             .filter { it.enabled && it.confidence >= 0.50f && it.videoEndMs > it.videoStartMs }
@@ -67,9 +68,15 @@ object FfmpegVideoDubBuilder {
         val filterParts = mutableListOf<String>()
 
         // 1. Original video audio track:
-        //    When fully replacing original audio (ambientVol == 0 and !keepOriginalOnUnmatched),
-        //    strictly mute [0:a] to 0 so zero recorded noise leaks through while preserving exact duration.
-        if (ambientVol <= 0.001f && !project.keepOriginalOnUnmatched) {
+        //    - In dual-track sync-check preview mode: keep original recorded audio at 0.50 volume
+        //      throughout the video so the user can hear both tracks simultaneously to verify sync.
+        //    - When fully replacing original audio (ambientVol == 0 and !keepOriginalOnUnmatched),
+        //      strictly mute [0:a] to 0 so zero recorded noise leaks through while preserving exact duration.
+        if (forceDualTrackSyncCheck) {
+            filterParts.add(
+                "[0:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=0.500[orig]"
+            )
+        } else if (ambientVol <= 0.001f && !project.keepOriginalOnUnmatched) {
             filterParts.add(
                 "[0:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=0[orig]"
             )

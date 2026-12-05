@@ -124,4 +124,53 @@ class FfmpegVideoDubBuilderTest {
         assertTrue(filterGraph.contains("atrim=start=30.000:duration=12.000"))
         assertTrue(filterGraph.contains("amix=inputs=2:duration=first:normalize=0"))
     }
+
+    @Test
+    fun `retains 50 percent original recorded audio in dual-track sync-check preview mode`() {
+        val project = VideoProjectEntity(
+            id = 3L,
+            name = "Sync Check",
+            videoFilePath = "/data/videos/project_3.mp4",
+            ambientRetentionRatio = 0f,
+            keepOriginalOnUnmatched = false
+        )
+        val tracks = mapOf(
+            10L to ReferenceTrackEntity(
+                id = 10L,
+                projectId = 3L,
+                sourceUrl = "https://youtu.be/songA",
+                platform = "YOUTUBE",
+                title = "Song A",
+                localAudioPath = "/data/downloads/track_10/audio.m4a",
+                durationMs = 180_000L,
+                status = TrackStatus.READY
+            )
+        )
+        val segments = listOf(
+            MatchedSegmentEntity(
+                id = 1L,
+                projectId = 3L,
+                referenceTrackId = 10L,
+                orderIndex = 0,
+                videoStartMs = 4_000L,
+                videoEndMs = 16_000L,
+                songStartMs = 20_000L,
+                confidence = 0.88f,
+                enabled = true
+            )
+        )
+
+        val args = FfmpegVideoDubBuilder.buildVideoDubArgs(
+            videoFile = File("/data/videos/project_3.mp4"),
+            project = project,
+            segments = segments,
+            trackById = tracks,
+            outputMp4File = File("/data/cache/preview_sync.mp4"),
+            forceDualTrackSyncCheck = true
+        )
+
+        val filterGraph = args[args.indexOf("-filter_complex") + 1]
+        assertTrue(filterGraph.contains("volume=0.500[orig]"))
+        assertTrue(filterGraph.contains("amix=inputs=2:duration=first:normalize=0"))
+    }
 }
