@@ -36,9 +36,10 @@ data class AudioFingerprint(
 class AudioFingerprintMatcher(
     private val fftSize: Int = 1024,
     private val hopSize: Int = 256,
-    private val minHashVotesPerWindow: Int = 8,
+    private val minHashVotesPerWindow: Int = 14,
     private val minConfidence: Float = 0.50f,
-    private val minSegmentDurationMs: Long = 2_500L
+    private val minSegmentDurationMs: Long = 3_000L,
+    private val minQuietRmsGate: Float = 0.004f
 ) {
     private val window = Fft.hannWindow(fftSize)
 
@@ -133,6 +134,12 @@ class AudioFingerprintMatcher(
         }
         val rms = sqrt(energySum / fftSize).toFloat()
         rmsOut.add(rms)
+
+        // Skip near-silent / background-hiss frames so quiet intro/outro tails don't generate noise hashes
+        if (rms < minQuietRmsGate) {
+            peaksOut.add(IntArray(0))
+            return
+        }
 
         Fft.fft(real, imag)
         Fft.magnitudeSpectrum(real, imag, mag)
@@ -301,26 +308,39 @@ class AudioFingerprintMatcher(
             var bestRef = -1
             var bestBucket = 0
             var bestVotes = 0
-            var secondVotes = 0
 
             for (r in histograms.indices) {
                 for ((bucket, cnt) in histograms[r]) {
                     // Combine immediate adjacent bucket for boundary safety
                     val score = cnt + (histograms[r][bucket + 1] ?: 0)
                     if (score > bestVotes) {
-                        secondVotes = bestVotes
                         bestVotes = score
                         bestRef = r
                         bestBucket = bucket
-                    } else if (score > secondVotes) {
-                        secondVotes = score
                     }
                 }
             }
 
-            if (bestRef >= 0 && bestVotes >= minHashVotesPerWindow) {
-                val prominence = (bestVotes - secondVotes * 0.5f) / max(1f, bestVotes.toFloat())
-                val density = (bestVotes.toFloat() / max(1, totalWindowHashes).toFloat()) * 14f
+            // Compute second-best peak EXCLUDING buckets within +/- 3 of the winning peak
+            // so adjacent jitter doesn't artificially deflate prominence, while true competing peaks do.
+            var secondVotes = 0
+            if (bestRef >= 0) {
+                for (r in histograms.indices) {
+                    for ((bucket, cnt) in histograms[r]) {
+                        if (r == bestRef && abs(bucket - bestBucket) <= 3) continue
+                        val score = cnt + (histograms[r][bucket + 1] ?: 0)
+                        if (score > secondVotes) {
+                            secondVotes = score
+                        }
+                    }
+                }
+            }
+
+            if (bestRef >= 0 && bestVotes >= minHashVotesPerWindow && totalWindowHashes >= 40) {
+                val prominence = ((bestVotes - secondVotes).coerceAtLeast(0)) / max(1f, bestVotes.toFloat())
+                // Use a minimum baseline of 120 hashes per window so sparse/tail sections cannot inflate density
+                val densityBase = max(120, totalWindowHashes).toFloat()
+                val density = (bestVotes.toFloat() / densityBase) * 14f
                 val confidence = (0.45f * prominence + 0.55f * density.coerceIn(0f, 1f)).coerceIn(0.15f, 0.99f)
                 if (confidence >= minConfidence) {
                     hits.add(
@@ -393,10 +413,18 @@ class AudioFingerprintMatcher(
                 videoEndMs = videoStartMs + maxPlayableMs
             }
 
-            if (videoEndMs - videoStartMs >= minSegmentDurationMs) {
+            val segDurMs = videoEndMs - videoStartMs
+            if (segDurMs >= minSegmentDurationMs) {
                 val avgConf = group.map { it.confidence }.average().toFloat().coerceIn(0f, 1f)
                 val totalVotes = group.sumOf { it.votes }
-                if (avgConf >= minConfidence) {
+                // Guard against isolated short tail/intro false-positive collisions (< 5s must have strong evidence)
+                val isShortTailOrIntro = segDurMs < 5_000L
+                val passesThreshold = if (isShortTailOrIntro) {
+                    avgConf >= 0.65f && totalVotes >= 22
+                } else {
+                    avgConf >= minConfidence
+                }
+                if (passesThreshold) {
                     results.add(
                         DetectedSegmentMatch(
                             referenceTrackId = refFp.trackId,

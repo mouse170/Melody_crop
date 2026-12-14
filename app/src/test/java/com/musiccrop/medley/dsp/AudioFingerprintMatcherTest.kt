@@ -217,4 +217,29 @@ class AudioFingerprintMatcherTest {
         assertEquals(30_000L, extended[2].videoStartMs)
         assertEquals(65_000L, extended[2].videoEndMs)
     }
+
+    @Test
+    fun `rejects sparse quiet noise tail instead of hallucinating short song intro`() {
+        val song = synthesizeSong(durationSec = 24, seed = 777)
+        val songFp = matcher.extractFromSamples(trackId = 55L, samples = song, sampleRate = sampleRate)
+
+        // Recorded video: 10s valid match from song @ 10s, followed by 5s near-silent room noise tail
+        val matchLen = 10 * sampleRate
+        val quietTailLen = 5 * sampleRate
+        val video = FloatArray(matchLen + quietTailLen)
+        val rng = Random(321)
+
+        for (i in 0 until matchLen) {
+            video[i] = song[10 * sampleRate + i] * 0.8f
+        }
+        for (i in matchLen until video.size) {
+            video[i] = (rng.nextFloat() * 2f - 1f) * 0.002f
+        }
+
+        val videoFp = matcher.extractFromSamples(trackId = -1L, samples = video, sampleRate = sampleRate)
+        val matches = matcher.matchVideoAgainstReferences(videoFp, listOf(songFp))
+
+        assertEquals("Should only detect the 1 valid segment and reject quiet tail false positive", 1, matches.size)
+        assertEquals(55L, matches[0].referenceTrackId)
+    }
 }
