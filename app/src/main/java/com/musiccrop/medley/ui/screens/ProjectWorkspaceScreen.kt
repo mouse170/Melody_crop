@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,7 +15,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -25,8 +28,10 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
@@ -64,7 +69,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -458,21 +465,128 @@ private fun PreviewAndTuneTab(
     } else null
     val previewMode by viewModel.previewMode.collectAsState()
     val activeAudioTag by viewModel.activeAudioPreviewTag.collectAsState()
+    val playerPositionMs by viewModel.playerPositionMs.collectAsState()
+    val savedReturnPosMs by viewModel.savedPreviewReturnPosMs.collectAsState()
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    var highlightedSegmentId by remember { mutableStateOf<Long?>(null) }
+
     val videoDurationMs = project?.videoDurationMs ?: (validSegments.maxOfOrNull { it.videoEndMs } ?: 0L)
     val timelineItems = remember(validSegments, videoDurationMs) {
         buildTimelineDisplayItems(validSegments, videoDurationMs)
     }
 
+    val activePlaybackSegment = remember(validSegments, playerPositionMs) {
+        validSegments.firstOrNull { it.enabled && playerPositionMs in it.videoStartMs..it.videoEndMs }
+    }
+
+    // Header items count before timelineItems inside LazyColumn
+    val timelineHeaderOffset = 1 +
+        (if (!lastExportedPath.isNullOrBlank()) 1 else 0) +
+        (if (project != null) 1 else 0)
+
+    fun scrollToSegment(segId: Long) {
+        val itemIdx = timelineItems.indexOfFirst { it is TimelineDisplayItem.Matched && it.segment.id == segId }
+        if (itemIdx >= 0) {
+            viewModel.saveCurrentPreviewPosition()
+            highlightedSegmentId = segId
+            coroutineScope.launch {
+                listState.animateScrollToItem(timelineHeaderOffset + itemIdx)
+            }
+        }
+    }
+
+    fun jumpBackToPreview() {
+        viewModel.returnToSavedPreviewPosition()
+        coroutineScope.launch {
+            listState.animateScrollToItem(0)
+        }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Embedded ExoPlayer Video Preview + 3-way audio preview SegmentedButton + Export
+        // Embedded ExoPlayer Video Preview + Live Song Timestamp + Quick Jump + Export
         item {
             VideoPreviewPlayer(exoPlayer = viewModel.exoPlayer)
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
+
+            // Live playback position mapped to original song timestamp
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    if (activePlaybackSegment != null) {
+                        val activeSongTitle = trackMap[activePlaybackSegment.referenceTrackId]?.title ?: "未知歌曲"
+                        val currentSongPosMs = activePlaybackSegment.effectiveSongStartMs +
+                            (playerPositionMs - activePlaybackSegment.videoStartMs).coerceAtLeast(0L)
+                        Text(
+                            text = "目前對應原曲：「$activeSongTitle」 ${formatMs(currentSongPosMs)}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "影片進度 ${formatMs(playerPositionMs)} / ${formatMs(videoDurationMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            text = "目前位置：影片 ${formatMs(playerPositionMs)}（未覆蓋／靜音區段）",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (validSegments.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (activePlaybackSegment != null) {
+                        item(key = "jump_current") {
+                            OutlinedButton(onClick = { scrollToSegment(activePlaybackSegment.id) }) {
+                                Icon(Icons.Default.MyLocation, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("跳至目前片段調整", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    if (savedReturnPosMs != null) {
+                        item(key = "return_preview") {
+                            OutlinedButton(onClick = { jumpBackToPreview() }) {
+                                Icon(Icons.Default.Replay, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("跳回預覽 (${formatMs(savedReturnPosMs!!)})", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    items(validSegments, key = { "pill_${it.id}" }) { seg ->
+                        val idx = validSegments.indexOf(seg) + 1
+                        val title = trackMap[seg.referenceTrackId]?.title ?: "歌曲"
+                        OutlinedButton(onClick = { scrollToSegment(seg.id) }) {
+                            Text(
+                                text = "#$idx ${title.take(10)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
                     selected = previewMode == PreviewVideoMode.ORIGINAL,
@@ -725,10 +839,17 @@ private fun PreviewAndTuneTab(
                             segmentIndex = segIndex,
                             songTitle = track?.title ?: "未知歌曲",
                             isSingleSongMode = isSingleSongMode,
+                            isHighlighted = highlightedSegmentId == seg.id,
+                            savedPreviewReturnPosMs = savedReturnPosMs,
                             videoDurationMs = project?.videoDurationMs ?: seg.videoEndMs,
                             otherEnabledSegments = otherSegments,
                             isPlayingHead = activeAudioTag == headTag,
                             isPlayingTail = activeAudioTag == tailTag,
+                            onJumpToSegmentInPreview = {
+                                viewModel.seekVideoTo(seg.videoStartMs, autoPlay = true)
+                                coroutineScope.launch { listState.animateScrollToItem(0) }
+                            },
+                            onReturnToSavedPreview = { jumpBackToPreview() },
                             onPreviewHead = {
                                 viewModel.toggleSegmentEdgePreview(
                                     tag = headTag,
@@ -909,10 +1030,14 @@ private fun MatchedSegmentCard(
     segmentIndex: Int,
     songTitle: String,
     isSingleSongMode: Boolean,
+    isHighlighted: Boolean,
+    savedPreviewReturnPosMs: Long?,
     videoDurationMs: Long,
     otherEnabledSegments: List<Pair<MatchedSegmentEntity, String>>,
     isPlayingHead: Boolean,
     isPlayingTail: Boolean,
+    onJumpToSegmentInPreview: () -> Unit,
+    onReturnToSavedPreview: () -> Unit,
     onPreviewHead: () -> Unit,
     onPreviewTail: () -> Unit,
     onAutoPreviewEdge: (clipStartMs: Long, clipEndMs: Long, isTail: Boolean) -> Unit,
@@ -955,6 +1080,7 @@ private fun MatchedSegmentCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
+        border = if (isHighlighted) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -1160,6 +1286,33 @@ private fun MatchedSegmentCard(
                 },
                 valueRange = 0f..safeDur
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TextButton(
+                    onClick = onJumpToSegmentInPreview,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("從此段播影片", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+                if (savedPreviewReturnPosMs != null) {
+                    TextButton(
+                        onClick = onReturnToSavedPreview,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Replay, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "跳回預覽 (${formatMs(savedPreviewReturnPosMs)})",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
         }
     }
 }

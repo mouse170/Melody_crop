@@ -23,6 +23,7 @@ import com.musiccrop.medley.worker.ReferenceTrackDownloadWorker
 import com.musiccrop.medley.worker.VideoAudioMatchWorker
 import com.musiccrop.medley.worker.VideoExportWorker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -115,6 +116,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _activeAudioPreviewTag = MutableStateFlow<String?>(null)
     val activeAudioPreviewTag: StateFlow<String?> = _activeAudioPreviewTag.asStateFlow()
+
+    private val _playerPositionMs = MutableStateFlow(0L)
+    val playerPositionMs: StateFlow<Long> = _playerPositionMs.asStateFlow()
+
+    private val _savedPreviewReturnPosMs = MutableStateFlow<Long?>(null)
+    val savedPreviewReturnPosMs: StateFlow<Long?> = _savedPreviewReturnPosMs.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            while (true) {
+                if (exoPlayer.playbackState != Player.STATE_IDLE) {
+                    _playerPositionMs.value = exoPlayer.currentPosition.coerceAtLeast(0L)
+                }
+                delay(120L)
+            }
+        }
+    }
 
     private val _lastExportedPath = MutableStateFlow<String?>(null)
     val lastExportedPath: StateFlow<String?> = _lastExportedPath.asStateFlow()
@@ -504,6 +522,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pausePlayer() {
         exoPlayer.pause()
+    }
+
+    fun saveCurrentPreviewPosition() {
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        _savedPreviewReturnPosMs.value = pos
+    }
+
+    fun seekVideoTo(positionMs: Long, autoPlay: Boolean = true) {
+        stopAudioPreview()
+        exoPlayer.seekTo(positionMs.coerceAtLeast(0L))
+        exoPlayer.playWhenReady = autoPlay
+        _playerPositionMs.value = positionMs.coerceAtLeast(0L)
+    }
+
+    fun returnToSavedPreviewPosition() {
+        val saved = _savedPreviewReturnPosMs.value ?: return
+        seekVideoTo(saved, autoPlay = true)
     }
 
     fun pauseAllPlayback() {

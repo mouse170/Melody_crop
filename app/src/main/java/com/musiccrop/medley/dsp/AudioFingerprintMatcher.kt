@@ -459,12 +459,73 @@ class AudioFingerprintMatcher(
         }
         if (filtered.isEmpty()) return emptyList()
 
-        // 5. Enforce domain rule: each song occupies only one contiguous region in the video
-        //    (multiple different clips from the same song may sit consecutively, but a song
-        //    never returns after another song has played).
-        //    Keep exact detected boundaries without auto-extending across junctions so silent/unmatched
-        //    gaps remain visible and un-overwritten unless the user explicitly chooses to extend them.
-        return enforceContiguousSongBlocks(filtered)
+        // 5. Enforce domain rule: each song is used as a single continuous timeline without
+        //    jumping between different parts of the same song; multiple segments only occur
+        //    when switching to different songs.
+        val singleContinuousPerSong = enforceSingleContinuousTimelinePerSong(filtered)
+        return enforceContiguousSongBlocks(singleContinuousPerSong)
+    }
+
+    /**
+     * Groups candidate detections per song by alignment offset (`songStartMs - videoStartMs`).
+     * Keeps only the dominant continuous offset family for each song and merges it into one
+     * continuous non-jumping segment, eliminating intra-song jumps (e.g., jumping to chorus/intro).
+     */
+    fun enforceSingleContinuousTimelinePerSong(
+        segments: List<DetectedSegmentMatch>,
+        offsetToleranceMs: Long = 350L
+    ): List<DetectedSegmentMatch> {
+        if (segments.isEmpty()) return emptyList()
+
+        val byTrack = segments.groupBy { it.referenceTrackId }
+        val result = mutableListOf<DetectedSegmentMatch>()
+
+        for ((trackId, trackSegs) in byTrack) {
+            if (trackSegs.size == 1) {
+                result.add(trackSegs.first())
+                continue
+            }
+
+            // Cluster segments of this song by consistent (songStartMs - videoStartMs) offset
+            val families = mutableListOf<MutableList<DetectedSegmentMatch>>()
+            for (seg in trackSegs.sortedBy { it.videoStartMs }) {
+                val segOffset = seg.songStartMs - seg.videoStartMs
+                val matchingFamily = families.firstOrNull { fam ->
+                    val famOffset = fam.first().songStartMs - fam.first().videoStartMs
+                    abs(segOffset - famOffset) <= offsetToleranceMs
+                }
+                if (matchingFamily != null) {
+                    matchingFamily.add(seg)
+                } else {
+                    families.add(mutableListOf(seg))
+                }
+            }
+
+            // Pick the strongest continuous offset family for this song
+            val bestFamily = families.maxByOrNull { fam ->
+                fam.sumOf { (it.matchedHashCount.coerceAtLeast(1) * it.confidence).toDouble() }
+            } ?: continue
+
+            val sortedFam = bestFamily.sortedBy { it.videoStartMs }
+            val first = sortedFam.first()
+            val last = sortedFam.last()
+            val totalVotes = sortedFam.sumOf { it.matchedHashCount }
+            val weightedConf = (sortedFam.sumOf { (it.confidence * it.matchedHashCount.coerceAtLeast(1)).toDouble() } /
+                totalVotes.coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
+
+            result.add(
+                DetectedSegmentMatch(
+                    referenceTrackId = trackId,
+                    videoStartMs = first.videoStartMs,
+                    videoEndMs = max(first.videoEndMs, last.videoEndMs),
+                    songStartMs = first.songStartMs,
+                    confidence = weightedConf,
+                    matchedHashCount = totalVotes
+                )
+            )
+        }
+
+        return result.sortedBy { it.videoStartMs }
     }
 
     /**

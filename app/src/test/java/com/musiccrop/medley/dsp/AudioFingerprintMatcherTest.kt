@@ -154,9 +154,9 @@ class AudioFingerprintMatcherTest {
     }
 
     @Test
-    fun `keeps consecutive different clips of same song but drops non-contiguous false return`() {
+    fun `enforces single continuous segment per song without intra-song jumping`() {
         val raw = listOf(
-            // Song 1: verse + chorus consecutively (valid!)
+            // Song 1 main continuous usage (offset +10s)
             com.musiccrop.medley.domain.model.DetectedSegmentMatch(
                 referenceTrackId = 1L,
                 videoStartMs = 0L,
@@ -167,55 +167,45 @@ class AudioFingerprintMatcherTest {
             ),
             com.musiccrop.medley.domain.model.DetectedSegmentMatch(
                 referenceTrackId = 1L,
-                videoStartMs = 15_000L,
+                videoStartMs = 16_000L,
                 videoEndMs = 30_000L,
-                songStartMs = 75_000L, // Different part of Song 1
+                songStartMs = 26_000L, // Same continuous song offset (+10s) after 1s noise dip
                 confidence = 0.85f,
                 matchedHashCount = 55
+            ),
+            // False intra-song jump to Song 1 intro (0:02.5) at the end of Song 1
+            com.musiccrop.medley.domain.model.DetectedSegmentMatch(
+                referenceTrackId = 1L,
+                videoStartMs = 30_000L,
+                videoEndMs = 34_500L,
+                songStartMs = 2_500L,
+                confidence = 0.60f,
+                matchedHashCount = 18
             ),
             // Song 2 starts
             com.musiccrop.medley.domain.model.DetectedSegmentMatch(
                 referenceTrackId = 2L,
-                videoStartMs = 30_000L,
-                videoEndMs = 45_000L,
+                videoStartMs = 35_000L,
+                videoEndMs = 55_000L,
                 songStartMs = 20_000L,
-                confidence = 0.84f,
-                matchedHashCount = 50
-            ),
-            // False-positive return to Song 1 sandwiched inside Song 2
-            com.musiccrop.medley.domain.model.DetectedSegmentMatch(
-                referenceTrackId = 1L,
-                videoStartMs = 45_000L,
-                videoEndMs = 50_000L,
-                songStartMs = 95_000L,
-                confidence = 0.54f,
-                matchedHashCount = 12
-            ),
-            // Song 2 continues
-            com.musiccrop.medley.domain.model.DetectedSegmentMatch(
-                referenceTrackId = 2L,
-                videoStartMs = 50_000L,
-                videoEndMs = 65_000L,
-                songStartMs = 40_000L,
                 confidence = 0.86f,
                 matchedHashCount = 52
             )
         )
 
-        val cleaned = matcher.enforceContiguousSongBlocks(raw)
-        val extended = matcher.extendSegmentsToCoverVideo(
-            segments = cleaned,
-            videoDurationMs = 65_000L,
-            referenceDurationById = mapOf(1L to 180_000L, 2L to 180_000L)
+        val cleaned = matcher.enforceContiguousSongBlocks(
+            matcher.enforceSingleContinuousTimelinePerSong(raw)
         )
 
-        // Song 1 keeps both consecutive clips (verse + chorus), false return dropped, Song 2 reunited into 1 continuous segment
-        assertEquals(3, extended.size)
-        assertEquals(1L, extended[0].referenceTrackId)
-        assertEquals(1L, extended[1].referenceTrackId)
-        assertEquals(2L, extended[2].referenceTrackId)
-        assertEquals(30_000L, extended[2].videoStartMs)
-        assertEquals(65_000L, extended[2].videoEndMs)
+        // Exactly 2 segments: 1 continuous segment for Song 1 (0..30s) and 1 for Song 2 (35..55s)
+        assertEquals(2, cleaned.size)
+        assertEquals(1L, cleaned[0].referenceTrackId)
+        assertEquals(0L, cleaned[0].videoStartMs)
+        assertEquals(30_000L, cleaned[0].videoEndMs)
+        assertEquals(10_000L, cleaned[0].songStartMs)
+        assertEquals(2L, cleaned[1].referenceTrackId)
+        assertEquals(35_000L, cleaned[1].videoStartMs)
+        assertEquals(55_000L, cleaned[1].videoEndMs)
     }
 
     @Test
