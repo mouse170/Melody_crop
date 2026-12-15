@@ -154,9 +154,9 @@ class AudioFingerprintMatcherTest {
     }
 
     @Test
-    fun `enforces single continuous segment per song without intra-song jumping`() {
+    fun `preserves distinct multi-segment clips of same song while dropping rollback to song intro`() {
         val raw = listOf(
-            // Song 1 main continuous usage (offset +10s)
+            // Song 1 verse (0:10..0:25 of song)
             com.musiccrop.medley.domain.model.DetectedSegmentMatch(
                 referenceTrackId = 1L,
                 videoStartMs = 0L,
@@ -165,15 +165,16 @@ class AudioFingerprintMatcherTest {
                 confidence = 0.88f,
                 matchedHashCount = 60
             ),
+            // Song 1 chorus (distinct later clip of same song: 1:15..1:30 of song -> should be kept!)
             com.musiccrop.medley.domain.model.DetectedSegmentMatch(
                 referenceTrackId = 1L,
-                videoStartMs = 16_000L,
+                videoStartMs = 15_000L,
                 videoEndMs = 30_000L,
-                songStartMs = 26_000L, // Same continuous song offset (+10s) after 1s noise dip
+                songStartMs = 75_000L,
                 confidence = 0.85f,
                 matchedHashCount = 55
             ),
-            // False intra-song jump to Song 1 intro (0:02.5) at the end of Song 1
+            // False rollback to Song 1 intro (0:02.5) after Song 1 already reached 1:30 -> should be dropped!
             com.musiccrop.medley.domain.model.DetectedSegmentMatch(
                 referenceTrackId = 1L,
                 videoStartMs = 30_000L,
@@ -193,19 +194,17 @@ class AudioFingerprintMatcherTest {
             )
         )
 
-        val cleaned = matcher.enforceContiguousSongBlocks(
-            matcher.enforceSingleContinuousTimelinePerSong(raw)
+        val cleaned = matcher.filterIntroRollbacksAndMergeSameOffset(
+            matcher.enforceContiguousSongBlocks(raw)
         )
 
-        // Exactly 2 segments: 1 continuous segment for Song 1 (0..30s) and 1 for Song 2 (35..55s)
-        assertEquals(2, cleaned.size)
+        // Keeps verse + chorus of Song 1 as 2 separate segments, drops intro rollback, keeps Song 2
+        assertEquals(3, cleaned.size)
         assertEquals(1L, cleaned[0].referenceTrackId)
-        assertEquals(0L, cleaned[0].videoStartMs)
-        assertEquals(30_000L, cleaned[0].videoEndMs)
         assertEquals(10_000L, cleaned[0].songStartMs)
-        assertEquals(2L, cleaned[1].referenceTrackId)
-        assertEquals(35_000L, cleaned[1].videoStartMs)
-        assertEquals(55_000L, cleaned[1].videoEndMs)
+        assertEquals(1L, cleaned[1].referenceTrackId)
+        assertEquals(75_000L, cleaned[1].songStartMs)
+        assertEquals(2L, cleaned[2].referenceTrackId)
     }
 
     @Test

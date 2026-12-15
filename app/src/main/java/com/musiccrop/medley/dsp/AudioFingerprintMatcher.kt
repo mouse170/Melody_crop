@@ -459,73 +459,69 @@ class AudioFingerprintMatcher(
         }
         if (filtered.isEmpty()) return emptyList()
 
-        // 5. Enforce domain rule: each song is used as a single continuous timeline without
-        //    jumping between different parts of the same song; multiple segments only occur
-        //    when switching to different songs.
-        val singleContinuousPerSong = enforceSingleContinuousTimelinePerSong(filtered)
-        return enforceContiguousSongBlocks(singleContinuousPerSong)
+        // 5. Enforce contiguous song blocks (a song never returns after another song has played),
+        //    and keep multi-segment clips per song while rejecting false rollbacks to the song intro.
+        val contiguous = enforceContiguousSongBlocks(filtered)
+        return filterIntroRollbacksAndMergeSameOffset(contiguous)
     }
 
     /**
-     * Groups candidate detections per song by alignment offset (`songStartMs - videoStartMs`).
-     * Keeps only the dominant continuous offset family for each song and merges it into one
-     * continuous non-jumping segment, eliminating intra-song jumps (e.g., jumping to chorus/intro).
+     * Preserves legitimate multi-segment edits of the same song (e.g., verse followed by chorus),
+     * merges tiny noise splits with identical alignment offset, and rejects false-positive jumps
+     * back to the song intro (< 12s) once the song has already progressed past 15s.
      */
-    fun enforceSingleContinuousTimelinePerSong(
+    fun filterIntroRollbacksAndMergeSameOffset(
         segments: List<DetectedSegmentMatch>,
-        offsetToleranceMs: Long = 350L
+        offsetToleranceMs: Long = 300L,
+        maxSameOffsetGapMs: Long = 2_500L
     ): List<DetectedSegmentMatch> {
-        if (segments.isEmpty()) return emptyList()
+        if (segments.size <= 1) return segments
 
-        val byTrack = segments.groupBy { it.referenceTrackId }
-        val result = mutableListOf<DetectedSegmentMatch>()
+        val sorted = segments.sortedBy { it.videoStartMs }
+        val noIntroRollbacks = mutableListOf<DetectedSegmentMatch>()
+        val maxSongPosByTrack = HashMap<Long, Long>()
 
-        for ((trackId, trackSegs) in byTrack) {
-            if (trackSegs.size == 1) {
-                result.add(trackSegs.first())
+        for (seg in sorted) {
+            val prevMaxSongPos = maxSongPosByTrack[seg.referenceTrackId] ?: -1L
+            // Once a song has progressed past 15s, a subsequent detection jumping back to < 12s intro
+            // is a classic sparse/percussive intro false positive.
+            if (prevMaxSongPos >= 15_000L && seg.songStartMs < 12_000L) {
                 continue
             }
-
-            // Cluster segments of this song by consistent (songStartMs - videoStartMs) offset
-            val families = mutableListOf<MutableList<DetectedSegmentMatch>>()
-            for (seg in trackSegs.sortedBy { it.videoStartMs }) {
-                val segOffset = seg.songStartMs - seg.videoStartMs
-                val matchingFamily = families.firstOrNull { fam ->
-                    val famOffset = fam.first().songStartMs - fam.first().videoStartMs
-                    abs(segOffset - famOffset) <= offsetToleranceMs
-                }
-                if (matchingFamily != null) {
-                    matchingFamily.add(seg)
-                } else {
-                    families.add(mutableListOf(seg))
-                }
+            noIntroRollbacks.add(seg)
+            val segSongEnd = seg.songStartMs + (seg.videoEndMs - seg.videoStartMs)
+            if (segSongEnd > prevMaxSongPos) {
+                maxSongPosByTrack[seg.referenceTrackId] = segSongEnd
             }
-
-            // Pick the strongest continuous offset family for this song
-            val bestFamily = families.maxByOrNull { fam ->
-                fam.sumOf { (it.matchedHashCount.coerceAtLeast(1) * it.confidence).toDouble() }
-            } ?: continue
-
-            val sortedFam = bestFamily.sortedBy { it.videoStartMs }
-            val first = sortedFam.first()
-            val last = sortedFam.last()
-            val totalVotes = sortedFam.sumOf { it.matchedHashCount }
-            val weightedConf = (sortedFam.sumOf { (it.confidence * it.matchedHashCount.coerceAtLeast(1)).toDouble() } /
-                totalVotes.coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
-
-            result.add(
-                DetectedSegmentMatch(
-                    referenceTrackId = trackId,
-                    videoStartMs = first.videoStartMs,
-                    videoEndMs = max(first.videoEndMs, last.videoEndMs),
-                    songStartMs = first.songStartMs,
-                    confidence = weightedConf,
-                    matchedHashCount = totalVotes
-                )
-            )
         }
 
-        return result.sortedBy { it.videoStartMs }
+        // Merge consecutive same-song segments only when they share the exact same alignment offset
+        // across a small noise gap (preserving distinct clips like verse + chorus as separate segments).
+        val merged = mutableListOf<DetectedSegmentMatch>()
+        for (seg in noIntroRollbacks) {
+            val prev = merged.lastOrNull()
+            if (prev != null &&
+                prev.referenceTrackId == seg.referenceTrackId &&
+                seg.videoStartMs - prev.videoEndMs <= maxSameOffsetGapMs
+            ) {
+                val prevOffset = prev.songStartMs - prev.videoStartMs
+                val currOffset = seg.songStartMs - seg.videoStartMs
+                if (abs(prevOffset - currOffset) <= offsetToleranceMs) {
+                    val totalVotes = prev.matchedHashCount + seg.matchedHashCount
+                    val weightedConf = ((prev.confidence * prev.matchedHashCount.coerceAtLeast(1) +
+                        seg.confidence * seg.matchedHashCount.coerceAtLeast(1)) /
+                        totalVotes.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    merged[merged.lastIndex] = prev.copy(
+                        videoEndMs = max(prev.videoEndMs, seg.videoEndMs),
+                        confidence = weightedConf,
+                        matchedHashCount = totalVotes
+                    )
+                    continue
+                }
+            }
+            merged.add(seg)
+        }
+        return merged
     }
 
     /**
