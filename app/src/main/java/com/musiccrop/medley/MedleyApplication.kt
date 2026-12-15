@@ -10,6 +10,7 @@ import com.musiccrop.medley.data.repository.MedleyRepository
 import com.musiccrop.medley.dsp.AudioFingerprintMatcher
 import com.musiccrop.medley.media.AudioDownloadManager
 import com.musiccrop.medley.media.FfmpegExecutor
+import com.musiccrop.medley.update.AppUpdateManager
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,8 @@ class MedleyApplication : Application() {
         private set
     lateinit var fingerprintMatcher: AudioFingerprintMatcher
         private set
+    lateinit var appUpdateManager: AppUpdateManager
+        private set
 
     @Volatile
     var isYoutubeDlReady: Boolean = false
@@ -43,6 +46,7 @@ class MedleyApplication : Application() {
         downloadManager = AudioDownloadManager(this)
         ffmpegExecutor = FfmpegExecutor(this)
         fingerprintMatcher = AudioFingerprintMatcher()
+        appUpdateManager = AppUpdateManager(this)
 
         createNotificationChannels()
 

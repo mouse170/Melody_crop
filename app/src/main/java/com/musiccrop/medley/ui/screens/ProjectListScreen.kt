@@ -28,6 +28,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -45,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.musiccrop.medley.BuildConfig
 import com.musiccrop.medley.data.local.VideoProjectEntity
 import com.musiccrop.medley.ui.CachedAudioTrackItem
 import com.musiccrop.medley.ui.MainViewModel
@@ -62,6 +64,9 @@ fun ProjectListScreen(
     val hasCookies by viewModel.hasCookies.collectAsState()
     val isDarkTheme by viewModel.isDarkTheme.collectAsState()
     val downloadedSongs by viewModel.downloadedSongs.collectAsState()
+    val availableUpdate by viewModel.availableUpdate.collectAsState()
+    val updateProgress by viewModel.updateDownloadProgress.collectAsState()
+    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
     var showCreateDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showDownloadedSongsDialog by remember { mutableStateOf(false) }
@@ -219,6 +224,16 @@ fun ProjectListScreen(
                         Text("檢查並更新 yt-dlp 核心")
                     }
                     OutlinedButton(
+                        onClick = {
+                            showSettingsDialog = false
+                            viewModel.checkForAppUpdate(silent = false)
+                        },
+                        enabled = !isCheckingUpdate,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("檢查 App 新版本 (目前 v${BuildConfig.VERSION_NAME})")
+                    }
+                    OutlinedButton(
                         onClick = { cookiePicker.launch(arrayOf("text/plain", "*/*")) },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -287,6 +302,54 @@ fun ProjectListScreen(
             },
             dismissButton = {
                 TextButton(onClick = { renamingProject = null }) { Text("取消") }
+            }
+        )
+    }
+
+    availableUpdate?.let { release ->
+        val sizeMb = release.apkSizeBytes / (1024.0 * 1024.0)
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissAvailableUpdate() },
+            title = { Text("發現新版本 ${release.tagName}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "目前版本：v${BuildConfig.VERSION_NAME}  →  最新版本：${release.tagName} (${String.format(Locale.US, "%.1f", sizeMb)} MB)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (release.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = release.releaseNotes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (updateProgress != null) {
+                        val pct = ((updateProgress ?: 0f) * 100).toInt()
+                        Text("正在下載更新檔：$pct%", style = MaterialTheme.typography.labelMedium)
+                        LinearProgressIndicator(
+                            progress = { updateProgress ?: 0f },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { viewModel.downloadAndInstallUpdate(release) },
+                    enabled = updateProgress == null
+                ) {
+                    Text(if (updateProgress == null) "立即下載並安裝" else "下載中...")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.dismissAvailableUpdate() },
+                    enabled = updateProgress == null
+                ) {
+                    Text("稍後再說")
+                }
             }
         )
     }

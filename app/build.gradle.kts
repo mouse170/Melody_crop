@@ -5,6 +5,30 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+fun resolveGitVersionCode(): Int {
+    return runCatching {
+        val process = ProcessBuilder("git", "rev-list", "--count", "HEAD")
+            .directory(rootProject.projectDir)
+            .redirectErrorStream(true)
+            .start()
+        val out = process.inputStream.bufferedReader().readText().trim()
+        process.waitFor()
+        out.toIntOrNull()?.coerceAtLeast(1) ?: 1
+    }.getOrDefault(1)
+}
+
+fun resolveGitVersionName(): String {
+    return runCatching {
+        val process = ProcessBuilder("git", "describe", "--tags", "--abbrev=0")
+            .directory(rootProject.projectDir)
+            .redirectErrorStream(true)
+            .start()
+        val out = process.inputStream.bufferedReader().readText().trim()
+        process.waitFor()
+        out.removePrefix("v").ifBlank { "0.1.0" }
+    }.getOrDefault("0.1.0")
+}
+
 android {
     namespace = "com.musiccrop.medley"
     compileSdk = 35
@@ -13,8 +37,8 @@ android {
         applicationId = "com.musiccrop.medley"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = resolveGitVersionCode()
+        versionName = resolveGitVersionName()
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

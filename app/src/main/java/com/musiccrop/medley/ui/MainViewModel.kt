@@ -19,6 +19,7 @@ import com.musiccrop.medley.data.local.MatchedSegmentEntity
 import com.musiccrop.medley.data.local.ReferenceTrackEntity
 import com.musiccrop.medley.data.local.VideoProjectEntity
 import com.musiccrop.medley.domain.model.MatchStatus
+import com.musiccrop.medley.update.AppReleaseInfo
 import com.musiccrop.medley.worker.ReferenceTrackDownloadWorker
 import com.musiccrop.medley.worker.VideoAudioMatchWorker
 import com.musiccrop.medley.worker.VideoExportWorker
@@ -144,6 +145,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _hasCookies = MutableStateFlow(app.downloadManager.hasCookies())
     val hasCookies: StateFlow<Boolean> = _hasCookies.asStateFlow()
+
+    private val _availableUpdate = MutableStateFlow<AppReleaseInfo?>(null)
+    val availableUpdate: StateFlow<AppReleaseInfo?> = _availableUpdate.asStateFlow()
+
+    private val _updateDownloadProgress = MutableStateFlow<Float?>(null)
+    val updateDownloadProgress: StateFlow<Float?> = _updateDownloadProgress.asStateFlow()
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
+    init {
+        checkForAppUpdate(silent = true)
+    }
 
     fun observeProject(projectId: Long): Flow<VideoProjectEntity?> = repo.observeProject(projectId)
     fun observeTracks(projectId: Long): Flow<List<ReferenceTrackEntity>> = repo.observeTracks(projectId)
@@ -591,6 +605,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             app.downloadManager.clearCookies()
             _hasCookies.value = false
             _banner.value = UiBannerState("已清除 cookies.txt")
+        }
+    }
+
+    fun checkForAppUpdate(silent: Boolean = false) {
+        if (_isCheckingUpdate.value) return
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            if (!silent) _banner.value = UiBannerState("正在檢查 GitHub Releases 最新版本...")
+            val res = app.appUpdateManager.checkLatestRelease()
+            _isCheckingUpdate.value = false
+            if (res.isSuccess) {
+                val release = res.getOrNull()
+                _availableUpdate.value = release
+                if (!silent && release == null) {
+                    _banner.value = UiBannerState("目前已是最新版本 (v${com.musiccrop.medley.BuildConfig.VERSION_NAME})")
+                }
+            } else if (!silent) {
+                _banner.value = UiBannerState(
+                    res.exceptionOrNull()?.message ?: "檢查更新失敗",
+                    isError = true
+                )
+            }
+        }
+    }
+
+    fun dismissAvailableUpdate() {
+        if (_updateDownloadProgress.value == null) {
+            _availableUpdate.value = null
+        }
+    }
+
+    fun downloadAndInstallUpdate(release: AppReleaseInfo) {
+        if (_updateDownloadProgress.value != null) return
+        val um = app.appUpdateManager
+        if (!um.canRequestPackageInstalls()) {
+            _banner.value = UiBannerState("請先允許「安裝未知應用程式」權限，授權後再點一次安裝")
+            app.startActivity(um.buildInstallPermissionSettingsIntent())
+            return
+        }
+
+        viewModelScope.launch {
+            _updateDownloadProgress.value = 0f
+            val res = um.downloadUpdateApk(release.apkDownloadUrl) { pct ->
+                _updateDownloadProgress.value = pct
+            }
+            _updateDownloadProgress.value = null
+            if (res.isSuccess) {
+                val apkFile = res.getOrThrow()
+                _availableUpdate.value = null
+                app.startActivity(um.buildInstallApkIntent(apkFile))
+            } else {
+                _banner.value = UiBannerState(
+                    "下載更新失敗：${res.exceptionOrNull()?.message}",
+                    isError = true
+                )
+            }
         }
     }
 
